@@ -505,6 +505,19 @@ or not, so kflare:
   `<kind>/<namespace>/<name>`, and finds its rule by that ref. The marker is on the Cloudflare side, and because it is
   derived from the resource's identity rather than its UID, a resource restored from a backup finds its rule again.
   A rule without such a ref is never adopted, changed or deleted.
+- Puts the installation's instance ID, when `--instance-id` gives one, in that ref: `kflare-<id>-` and the same hash.
+  Installations in different clusters can write to one zone and phase, such as a zone holding both a staging and a
+  production hostname, and their resources can have the same kind, namespace and name, which would give them one ref:
+  each would then take the other's rule for its own, write over it on every reconcile and delete it with its own
+  resource. The ID is a DNS label, so a ref splits one way only (the hash is its last 32 characters, and a ref without
+  an ID holds no other `-`): no ID gives the ref of another ID, or of none. It is in the ref as it is, not hashed, so
+  that the dashboard shows which installation wrote a rule. Without an ID the ref is the one kflare always wrote, so
+  existing rules keep theirs. Setting or changing the ID on an installation that has written rules changes every
+  ref: the installation writes new rules, and its old ones become rules kflare wrote for resources it does not
+  manage, which it leaves in place, deletion included, and reports with `OtherKflareRules` (below). Where the old
+  rule holds something the new one needs, Cloudflare refuses the new one until the old one is deleted: a
+  ManagedRuleset's managed ruleset (`RulesetConflict`), or a Free zone's only rate limiting rule (`TerminalError`). The
+  deploy guide's [Several clusters sharing a zone](docs/deploy.md#several-clusters-sharing-a-zone) has the steps.
 - Writes one rule at a time, and creates the entry point only when the zone has none. It never replaces an entry point
   as a whole: that would replace the rules it does not manage. The calls are cloudflare-go v7's: v0.119 cannot create
   or edit a single rule, and fails on the answer to a rule delete.

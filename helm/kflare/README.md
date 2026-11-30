@@ -64,6 +64,7 @@ All values are documented in [`values.yaml`](values.yaml) and validated by
 | `allowDefaultNamespace` | `false` | Allow installing into `default`, which the chart refuses otherwise |
 | `watchNamespaces` | `[]` (all) | Namespaces whose kflare resources the release manages, and whose Secrets alone it reads |
 | `watchSelector` | unset (all) | A label selector, such as `kflare.dev/instance=team-a`, that its resources and accounts must match |
+| `instanceID` | unset | A name such as `dev` in the refs of the rules it writes, for installations in several clusters sharing a zone |
 | `rbac.namespaced` | `true` | With `watchNamespaces`, grant the controller its permissions with a Role in each namespace |
 | `rbac.clusterWideSecrets` | `false` | Grant Secrets in every namespace and cache them all, as releases up to 0.5 did |
 | `rbac.aggregateToDefaultRoles` | `true` | Extend the built-in `view`/`edit`/`admin` roles |

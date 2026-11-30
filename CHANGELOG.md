@@ -10,6 +10,18 @@ upgrade, and one to a CRD names each kind it changes, which CI checks (`make crd
 under "Upgrading from" the release before, and a deprecation is under "Deprecated", with the earliest release that may
 remove it. Releases up to v0.4.2 describe their breaking changes in their opening paragraph and "Upgrading from".
 
+## Unreleased
+
+### Scoping an installation
+
+- **Installations in several clusters can share a zone's rules**: the chart's `instanceID` (the manager's
+  `--instance-id`), a DNS label such as `staging`, goes into the ref of every rule the installation writes,
+  `kflare-<id>-<hash>`. Two clusters with a rule resource of the same kind, namespace and name derived one ref, so
+  their installations wrote over each other's rule in a shared zone and phase, and deleting the resource in one
+  deleted the other's rule. Without `instanceID` the refs are unchanged. Setting it on an installation that has written
+  rules makes it write new ones and leave the old ones in Cloudflare, which you delete:
+  [Several clusters sharing a zone](docs/deploy.md#several-clusters-sharing-a-zone) has the steps.
+
 ## v0.6.0 (alpha)
 
 The tenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. A resource can

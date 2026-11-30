@@ -68,6 +68,11 @@ type WatchScope struct {
 	secretNamespaces []string
 	// selector is nil for an installation that selects every resource.
 	selector labels.Selector
+	// instanceID goes into the ref of every rule the installation writes
+	// (rulesetRuleRef), so that installations in other clusters writing to
+	// the same zone tell their rules apart; empty for the refs kflare always
+	// derived.
+	instanceID string
 	// reader reads from the API server, past the manager's cache, to tell a
 	// reference the selector leaves out from one to a missing resource.
 	reader client.Reader
@@ -126,6 +131,21 @@ func (s WatchScope) WithSecretNamespaces(namespaces string) (WatchScope, error) 
 	return s, err
 }
 
+// WithInstanceID returns the scope of an installation whose rule refs carry
+// id (rulesetRuleRef), as one sharing a zone and phase with an installation
+// in another cluster needs: their resources' namespaces and names may be the
+// same. id is a DNS label, at most 63 characters of lowercase letters, digits
+// and '-'; an empty one keeps the refs without an ID.
+func (s WatchScope) WithInstanceID(id string) (WatchScope, error) {
+	if id != "" {
+		if problems := validation.IsDNS1123Label(id); len(problems) > 0 {
+			return WatchScope{}, fmt.Errorf("instance ID %q: %s", id, strings.Join(problems, "; "))
+		}
+	}
+	s.instanceID = id
+	return s, nil
+}
+
 // String describes the scope, for the manager's log.
 func (s WatchScope) String() string {
 	namespaces, selector := "every namespace", "every resource"
@@ -139,7 +159,11 @@ func (s WatchScope) String() string {
 	if s.secretNamespaces != nil {
 		secrets = ", Secrets in namespaces " + strings.Join(s.secretNamespaces, ", ")
 	}
-	return namespaces + ", " + selector + secrets
+	instance := ""
+	if s.instanceID != "" {
+		instance = ", instance " + s.instanceID
+	}
+	return namespaces + ", " + selector + secrets + instance
 }
 
 // CacheOptions returns the manager's cache options for the scope: only the

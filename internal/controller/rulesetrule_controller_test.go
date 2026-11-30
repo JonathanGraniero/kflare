@@ -135,7 +135,7 @@ var _ = Describe("Rule controller", func() {
 	}
 	// cloudflareRule is the rule fake Cloudflare holds for the resource at k.
 	cloudflareRule := func(k types.NamespacedName) fakeRule {
-		rule, ok := fake.entrypoint().rule(rulesetRuleRef("WAFCustomRule", k.Namespace, k.Name))
+		rule, ok := fake.entrypoint().rule(rulesetRuleRef("", "WAFCustomRule", k.Namespace, k.Name))
 		Expect(ok).To(BeTrue(), "Cloudflare has no rule for %s", k)
 		return rule
 	}
@@ -144,7 +144,7 @@ var _ = Describe("Rule controller", func() {
 		var names []string
 		for _, rule := range fake.entrypoint().rules {
 			for _, k := range []types.NamespacedName{key("a"), key("b"), {Name: "c", Namespace: otherNS}} {
-				if rule.ref() == rulesetRuleRef("WAFCustomRule", k.Namespace, k.Name) {
+				if rule.ref() == rulesetRuleRef("", "WAFCustomRule", k.Namespace, k.Name) {
 					names = append(names, k.Name)
 				}
 			}
@@ -305,7 +305,7 @@ var _ = Describe("Rule controller", func() {
 				var out []string
 				for _, rule := range fake.entrypoint().rules {
 					for name, k := range keys {
-						if rule.ref() == rulesetRuleRef("WAFCustomRule", k.Namespace, k.Name) {
+						if rule.ref() == rulesetRuleRef("", "WAFCustomRule", k.Namespace, k.Name) {
 							out = append(out, name)
 						}
 					}
@@ -446,20 +446,126 @@ var _ = Describe("Rule controller", func() {
 			It("are left where they are, with a Warning Event", func() {
 				readyEnv()
 				// The rule of a resource in a namespace another installation watches.
-				elsewhere := rulesetRuleRef("WAFCustomRule", "team-b", "block")
+				elsewhere := rulesetRuleRef("", "WAFCustomRule", "team-b", "block")
 				fake.seed(blockRule(elsewhere, "/b"))
 				createRule(ns, "a", func(spec *cloudflarev1alpha1.WAFCustomRuleSpec) { spec.Priority = 10 })
 				_, err := reconcileRule(key("a"))
 				Expect(err).NotTo(HaveOccurred())
 				Expect(readyCondition(key("a")).Reason).To(Equal("Synced"))
 				Expect(refs(fake.entrypoint().rules)).To(Equal([]string{elsewhere,
-					rulesetRuleRef("WAFCustomRule", ns, "a")}))
+					rulesetRuleRef("", "WAFCustomRule", ns, "a")}))
 				Expect(fake.moves).To(BeZero())
 				Expect(recorded()).To(ContainElement(fmt.Sprintf("Warning OtherKflareRules Zone %q's %s phase also "+
 					"holds rules that kflare wrote for resources this installation does not manage: another "+
 					"installation's, which may run in another cluster, or rules kept by a deletion with the retain "+
 					"policy. kflare orders this rule only among this installation's rules, and leaves those where "+
 					"they are", zoneCRName, rulesTestPhase)))
+			})
+
+			Describe("of installations in other clusters that share the zone", func() {
+				// One API server stands in for two clusters, each with a resource
+				// default/a of its own: reconcileIn gives the resource the spec it
+				// has in a cluster, and reconciles it as that cluster's
+				// installation, whose instance ID installation carries.
+				installation := func(id string) context.Context {
+					scope, err := WatchScope{}.WithInstanceID(id)
+					Expect(err).NotTo(HaveOccurred())
+					return WithWatchScope(ctx, scope)
+				}
+				reconcileIn := func(installation context.Context, path string) {
+					GinkgoHelper()
+					rule := getRule(key("a"))
+					rule.Spec.Expression, rule.Spec.Description = `http.request.uri.path eq "`+path+`"`, "block "+path
+					Expect(k8sClient.Update(ctx, rule)).To(Succeed())
+					_, err := r.Reconcile(installation, reconcile.Request{NamespacedName: key("a")})
+					Expect(err).NotTo(HaveOccurred())
+				}
+				expressions := func() map[string]string {
+					all := map[string]string{}
+					for _, rule := range fake.entrypoint().rules {
+						all[rule.ref()] = rule.text("expression")
+					}
+					return all
+				}
+
+				It("overwrite each other's rule when neither has an instance ID", func() {
+					readyEnv()
+					createRule(ns, "a", nil)
+					reconcileIn(ctx, "/dev")
+					reconcileIn(ctx, "/prod")
+					Expect(expressions()).To(Equal(map[string]string{
+						rulesetRuleRef("", "WAFCustomRule", ns, "a"): `http.request.uri.path eq "/prod"`,
+					}))
+				})
+
+				It("keep a rule each with instance IDs of their own, and delete only their own", func() {
+					readyEnv()
+					createRule(ns, "a", nil)
+					dev, prod := installation("dev"), installation("prod")
+					devRef, prodRef := rulesetRuleRef("dev", "WAFCustomRule", ns, "a"),
+						rulesetRuleRef("prod", "WAFCustomRule", ns, "a")
+
+					reconcileIn(dev, "/dev")
+					Expect(getRule(key("a")).Status.CloudflareMetadata.Ref).To(Equal(devRef))
+					reconcileIn(prod, "/prod")
+					Expect(getRule(key("a")).Status.CloudflareMetadata.Ref).To(Equal(prodRef))
+					want := map[string]string{
+						devRef:  `http.request.uri.path eq "/dev"`,
+						prodRef: `http.request.uri.path eq "/prod"`,
+					}
+					Expect(expressions()).To(Equal(want))
+					Expect(recorded()).To(ContainElement(ContainSubstring(reasonOtherKflareRules)), "prod sees dev's rule")
+
+					By("leaving the other's rule as it is on every reconcile")
+					writes := fake.writes
+					reconcileIn(dev, "/dev")
+					reconcileIn(prod, "/prod")
+					Expect(expressions()).To(Equal(want))
+					Expect(fake.writes).To(Equal(writes))
+					Expect(fake.moves).To(BeZero())
+
+					By("deleting only its own rule with the resource")
+					Expect(k8sClient.Delete(ctx, getRule(key("a")))).To(Succeed())
+					_, err := r.Reconcile(prod, reconcile.Request{NamespacedName: key("a")})
+					Expect(err).NotTo(HaveOccurred())
+					Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("a"), &cloudflarev1alpha1.WAFCustomRule{}))).
+						To(BeTrue())
+					Expect(expressions()).To(Equal(map[string]string{devRef: `http.request.uri.path eq "/dev"`}))
+				})
+
+				It("orders the rules of an installation with an instance ID, and takes none for another's", func() {
+					readyEnv()
+					createRule(ns, "a", func(spec *cloudflarev1alpha1.WAFCustomRuleSpec) { spec.Priority = 2 })
+					createRule(ns, "b", func(spec *cloudflarev1alpha1.WAFCustomRuleSpec) { spec.Priority = 1 })
+					dev := installation("dev")
+					for _, k := range []types.NamespacedName{key("a"), key("b")} {
+						_, err := r.Reconcile(dev, reconcile.Request{NamespacedName: k})
+						Expect(err).NotTo(HaveOccurred())
+					}
+					Expect(refs(fake.entrypoint().rules)).To(Equal([]string{
+						rulesetRuleRef("dev", "WAFCustomRule", ns, "b"), rulesetRuleRef("dev", "WAFCustomRule", ns, "a")}))
+					Expect(recorded()).NotTo(ContainElement(ContainSubstring(reasonOtherKflareRules)))
+				})
+
+				It("leaves the rules written before its instance ID was set, and writes its own", func() {
+					readyEnv()
+					createRule(ns, "a", nil)
+					reconcileIn(ctx, "/a")
+					unscoped := rulesetRuleRef("", "WAFCustomRule", ns, "a")
+					before := cloudflareRule(key("a"))
+
+					dev := installation("dev")
+					reconcileIn(dev, "/a")
+					Expect(refs(fake.entrypoint().rules)).To(Equal([]string{unscoped,
+						rulesetRuleRef("dev", "WAFCustomRule", ns, "a")}))
+					Expect(cloudflareRule(key("a"))).To(Equal(before), "the rule without an ID is unchanged")
+					Expect(recorded()).To(ContainElement(ContainSubstring(reasonOtherKflareRules)))
+
+					Expect(k8sClient.Delete(ctx, getRule(key("a")))).To(Succeed())
+					_, err := r.Reconcile(dev, reconcile.Request{NamespacedName: key("a")})
+					Expect(err).NotTo(HaveOccurred())
+					Expect(refs(fake.entrypoint().rules)).To(Equal([]string{unscoped}))
+				})
 			})
 
 			It("do not include the rules of its paused resources, of those being deleted, nor rules created "+
@@ -485,7 +591,7 @@ var _ = Describe("Rule controller", func() {
 				Expect(err).NotTo(HaveOccurred())
 
 				Expect(refs(fake.entrypoint().rules)).To(ContainElements("someone-else",
-					rulesetRuleRef("WAFCustomRule", ns, "b")))
+					rulesetRuleRef("", "WAFCustomRule", ns, "b")))
 				Expect(recorded()).NotTo(ContainElement(ContainSubstring(reasonOtherKflareRules)))
 			})
 		})
@@ -675,11 +781,11 @@ var _ = Describe("Rule controller peers", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(peers).To(ConsistOf(
 			rulesetRulePeer{
-				ref: rulesetRuleRef("WAFCustomRule", "default", "peers-a"), priority: 3,
+				ref: rulesetRuleRef("", "WAFCustomRule", "default", "peers-a"), priority: 3,
 				namespace: "default", name: "peers-a", kind: "WAFCustomRule",
 			},
 			rulesetRulePeer{
-				ref: rulesetRuleRef("WAFCustomRule", "kube-public", "peers-b"), priority: 1,
+				ref: rulesetRuleRef("", "WAFCustomRule", "kube-public", "peers-b"), priority: 1,
 				namespace: "kube-public", name: "peers-b", kind: "WAFCustomRule",
 			},
 		))
@@ -690,9 +796,10 @@ var _ = Describe("Rule controller peers", func() {
 			{Namespace: "default", Name: "peers-elsewhere"}, {Namespace: "default", Name: "peers-no-zone"},
 			{Namespace: "default", Name: "peers-deleting"}, {Namespace: "default", Name: "peers-paused"},
 		} {
-			Expect(known).To(HaveKeyWithValue(rulesetRuleRef("WAFCustomRule", k.Namespace, k.Name), true), "%s", k)
+			Expect(known).To(HaveKeyWithValue(rulesetRuleRef("", "WAFCustomRule", k.Namespace, k.Name), true),
+				"%s", k)
 		}
-		Expect(known).NotTo(HaveKey(rulesetRuleRef("WAFCustomRule", "default", "peers-missing")))
+		Expect(known).NotTo(HaveKey(rulesetRuleRef("", "WAFCustomRule", "default", "peers-missing")))
 	})
 
 	It("returns the list error", func() {

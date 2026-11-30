@@ -32,8 +32,9 @@ import (
 // manages exactly one such rule, and this file holds what they share:
 //
 //   - A rule is kflare's through its ref (rulesetRuleRef), which is derived
-//     from the resource's kind, namespace and name. kflare finds its rules by
-//     ref and never touches a rule whose ref it did not derive.
+//     from the resource's kind, namespace and name, and the installation's
+//     instance ID when it has one. kflare finds its rules by ref and never
+//     touches a rule whose ref it did not derive.
 //   - Rules are written one at a time through the rule endpoints. The entry
 //     point is created when the zone has none, but never replaced as a whole:
 //     that would replace every rule in it, including rules kflare does not
@@ -141,14 +142,30 @@ func lockEntrypoint(ctx context.Context, zoneID string, phase rulesets.Phase) (f
 const kflareRefPrefix = "kflare-"
 
 // rulesetRuleRef returns the ref of the rule a resource manages: "kflare-"
-// and the first 32 hex characters of the SHA-256 of kind/namespace/name.
-// Deriving it from the resource's identity rather than its UID lets a
-// resource that is created again, for example from a backup, find its rule.
-// Cloudflare requires refs to be unique within a ruleset and at most 128
-// bytes long, and refuses to change an existing rule's ref.
-func rulesetRuleRef(kind, namespace, name string) string {
+// and the first 32 hex characters of the SHA-256 of kind/namespace/name, or,
+// for an installation with an instance ID (WatchScope.WithInstanceID),
+// "kflare-", the ID, "-" and the same hash. Deriving it from the resource's
+// identity rather than its UID lets a resource that is created again, for
+// example from a backup, find its rule. Cloudflare requires refs to be unique
+// within a ruleset and at most 128 bytes long, and refuses to change an
+// existing rule's ref.
+//
+// The instance ID keeps apart the rules of installations in different
+// clusters that write to the same zone and phase, whose resources can have
+// the same kind, namespace and name. It is a DNS label, so a ref splits one
+// way only: the hash is its last 32 characters, the ID what lies between
+// "kflare-" and the "-" before them, and a ref without an ID holds no other
+// "-" (and is shorter than any with one). No ID can therefore give the ref of
+// another ID, or of none, and an installation never takes another's rule for
+// its own. Without an ID the ref is what it always was, so that setting none
+// changes no rule. The ID is in the ref as it is, rather than hashed, so that
+// the dashboard shows which installation wrote a rule.
+func rulesetRuleRef(instanceID, kind, namespace, name string) string {
 	sum := sha256.Sum256([]byte(kind + "/" + namespace + "/" + name))
-	return kflareRefPrefix + hex.EncodeToString(sum[:16])
+	if instanceID == "" {
+		return kflareRefPrefix + hex.EncodeToString(sum[:16])
+	}
+	return kflareRefPrefix + instanceID + "-" + hex.EncodeToString(sum[:16])
 }
 
 // rulesetRulePeer is a rule kflare manages in a zone and phase, with what
