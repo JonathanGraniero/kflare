@@ -143,7 +143,7 @@ func (r *rulesetRuleReconciler) reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	zoneID, phase := zone.Status.CloudflareMetadata.ZoneID, r.kind.phase(obj)
-	ref := rulesetRuleRef(r.kind.name, obj.GetNamespace(), obj.GetName())
+	ref := rulesetRuleRef(watchScopeFrom(ctx).instanceID, r.kind.name, obj.GetNamespace(), obj.GetName())
 	if observed, _ := reconciler.Observed(obj); observed {
 		return r.observeOnly(ctx, obj, cfAPI, zoneID, phase, ref)
 	}
@@ -274,6 +274,7 @@ func (r *rulesetRuleReconciler) peers(ctx context.Context, zoneID string, phase 
 	var peers []rulesetRulePeer
 	known := map[string]bool{}
 	zoneIDs := map[types.NamespacedName]string{}
+	instanceID := watchScopeFrom(ctx).instanceID
 	for _, kind := range rulesetRuleKinds {
 		if !slices.Contains(kind.phases, phase) {
 			continue
@@ -283,7 +284,7 @@ func (r *rulesetRuleReconciler) peers(ctx context.Context, zoneID string, phase 
 			return nil, nil, err
 		}
 		for _, obj := range objs {
-			ref := rulesetRuleRef(kind.name, obj.GetNamespace(), obj.GetName())
+			ref := rulesetRuleRef(instanceID, kind.name, obj.GetNamespace(), obj.GetName())
 			known[ref] = true
 			if observed, _ := reconciler.Observed(obj); observed || !obj.GetDeletionTimestamp().IsZero() ||
 				reconciler.Paused(obj) || kind.phase(obj) != phase {
@@ -366,8 +367,8 @@ func (r *rulesetRuleReconciler) deleteCloudflareRule(ctx context.Context, obj ru
 		}
 		peersRemain = len(peers) > 0
 	}
-	return deleteRulesetRule(ctx, cfAPI, zoneID, phase,
-		rulesetRuleRef(r.kind.name, obj.GetNamespace(), obj.GetName()), peersRemain)
+	ref := rulesetRuleRef(watchScopeFrom(ctx).instanceID, r.kind.name, obj.GetNamespace(), obj.GetName())
+	return deleteRulesetRule(ctx, cfAPI, zoneID, phase, ref, peersRemain)
 }
 
 // setup registers the kind's controller, with rec as its reconciler. It

@@ -947,6 +947,8 @@ crds:
   each resource's rule having a ref of its own, but each installation orders only its own rules in a phase and leaves
   the others' where they are. A rule resource whose phase holds rules kflare wrote for resources its installation
   does not manage records a Warning Event with reason `OtherKflareRules`. Give each installation its own zones.
+  Installations in other clusters that share a zone need an `instanceID` (see
+  [Several clusters sharing a zone](#several-clusters-sharing-a-zone)).
 - **A resource moves to another installation with its finalizer**, when its labels change, or the installations'
   scopes do: the installation that now selects it carries on, its deletion included. One that no installation selects
   keeps its finalizer, so deleting it waits until one does. Move a parent, a `Zone` or a `Tunnel`, together with what
@@ -954,6 +956,46 @@ crds:
   installation's scope is released, its Cloudflare object left as it is, with a Warning Event with reason
   `NotWatched`. Label it back into the installation that can use its account to have the object deleted with it.
 - **Metrics are each installation's own**: `kflare_resources` counts what it manages.
+
+#### Several clusters sharing a zone
+
+Installations in different clusters may write rules to the same Cloudflare zone, such as a staging cluster's
+`auth-staging.example.com` and a production cluster's `auth.example.com` in `example.com`. A rule's ref, which is how
+kflare finds the rule it wrote, is derived from the resource's kind, namespace and name
+([Rules](../ARCHITECTURE.md#rules)), and nothing keeps two clusters from having a `WAFCustomRule` `web/block-admin`
+each. Their installations then take one rule for their own: each writes its spec over the other's on every reconcile,
+and deleting the resource in one cluster deletes the rule the other relies on. Give every installation but one an
+`instanceID`, a DNS label of up to 63 characters that goes into its refs:
+
+```yaml
+# the staging cluster's values
+instanceID: staging
+```
+
+Its rules' refs become `kflare-staging-<hash>` instead of `kflare-<hash>`, so neither installation takes the other's
+rule for its own, and each reports the other's with a Warning Event with reason `OtherKflareRules`, leaving them where
+they are. Each installation orders only its own rules in a phase, as installations in one cluster do. The ID applies to
+the rule kinds alone: `WAFCustomRule`, `RateLimitRule`, `ManagedRuleset`, `TransformRule`, `RedirectRule`, `CacheRule`,
+`ConfigurationRule` and `OriginRule`. The other kinds find their objects by ID or name, and never take over one they did
+not create without `kflare.dev/adoption-policy`. A settings kind such as `ManagedTransform` configures the whole zone,
+so keep it in one cluster.
+
+Without an `instanceID`, refs are the ones earlier releases wrote. Setting or changing it on an installation that has
+written rules changes all of its refs:
+
+- It writes a new rule for each resource, next to the old one, which it no longer recognizes: it leaves the old rule in
+  place, never changing or deleting it, even when the resource is deleted, and reports it with `OtherKflareRules`.
+  Until the old rule goes, both run.
+- A new rule that needs what the old one holds is refused: a `ManagedRuleset` reports `RulesetConflict`, as a zone
+  deploys a managed ruleset once, and on a Free zone, which holds one rate limiting rule, a `RateLimitRule` reports
+  `TerminalError`.
+
+So give the ID to the installation that has written the fewest rules, or none yet. Then delete its old rules in
+Cloudflare: those in its zones whose ref is `kflare-` and 32 hex characters, and whose expression and description are
+that installation's (the other installation's look the same, and must stay). A `ManagedRuleset` or `RateLimitRule`
+waiting on one writes its rule at its next retry, or at its next change for `TerminalError`. To avoid the overlap
+altogether, delete that installation's rule resources first, with the default `delete` policy, set the ID, and apply
+them again: the zone then goes without those rules for a moment.
 
 ## Security model
 

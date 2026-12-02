@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -650,18 +651,42 @@ var _ = Describe("Ruleset rules", func() {
 
 	Describe("refs", func() {
 		It("derives a stable ref of at most 128 bytes from the kind, namespace and name", func() {
-			ref := rulesetRuleRef("WAFCustomRule", "web", "block-admin")
+			ref := rulesetRuleRef("", "WAFCustomRule", "web", "block-admin")
 			Expect(ref).To(MatchRegexp(`^kflare-[0-9a-f]{32}$`))
 			Expect(len(ref)).To(BeNumerically("<=", 128))
-			Expect(rulesetRuleRef("WAFCustomRule", "web", "block-admin")).To(Equal(ref))
+			Expect(rulesetRuleRef("", "WAFCustomRule", "web", "block-admin")).To(Equal(ref))
+		})
+
+		It("derives the ref every release wrote when the installation has no instance ID", func() {
+			// The rules kflare wrote are found by this ref: changing it for an
+			// installation that sets no ID would leave every rule behind.
+			Expect(rulesetRuleRef("", "WAFCustomRule", "web", "block-admin")).To(
+				Equal("kflare-623578241b92cb2f4aeb4070edb7428d"))
+		})
+
+		It("puts the instance ID before the same hash", func() {
+			Expect(rulesetRuleRef("dev", "WAFCustomRule", "web", "block-admin")).To(
+				Equal("kflare-dev-623578241b92cb2f4aeb4070edb7428d"))
+			longest := strings.Repeat("a", 63)
+			Expect(len(rulesetRuleRef(longest, "WAFCustomRule", "web", "block-admin"))).To(BeNumerically("<=", 128))
+		})
+
+		It("gives each instance ID, and none, refs of their own", func() {
+			ids := []string{"", "a", "b", "a-b", "ab", "dev", "prod"}
+			all := make([]string, 0, 2*len(ids))
+			for _, id := range ids {
+				all = append(all, rulesetRuleRef(id, "WAFCustomRule", "web", "a"),
+					rulesetRuleRef(id, "WAFCustomRule", "web", "b"))
+			}
+			Expect(slices.Compact(slices.Sorted(slices.Values(all)))).To(HaveLen(len(all)))
 		})
 
 		It("gives every resource its own ref", func() {
 			all := []string{
-				rulesetRuleRef("WAFCustomRule", "web", "a"),
-				rulesetRuleRef("WAFCustomRule", "api", "a"),
-				rulesetRuleRef("WAFCustomRule", "web", "b"),
-				rulesetRuleRef("RateLimitRule", "web", "a"),
+				rulesetRuleRef("", "WAFCustomRule", "web", "a"),
+				rulesetRuleRef("", "WAFCustomRule", "api", "a"),
+				rulesetRuleRef("", "WAFCustomRule", "web", "b"),
+				rulesetRuleRef("", "RateLimitRule", "web", "a"),
 			}
 			Expect(slices.Compact(slices.Sorted(slices.Values(all)))).To(HaveLen(len(all)))
 		})

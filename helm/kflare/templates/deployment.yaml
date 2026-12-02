@@ -79,6 +79,9 @@ spec:
             {{- with .Values.watchSelector }}
             - {{ printf "--watch-selector=%s" . | quote }}
             {{- end }}
+            {{- with .Values.instanceID }}
+            - --instance-id={{ . }}
+            {{- end }}
             - --default-deletion-policy={{ .Values.defaultDeletionPolicy }}
             {{- if .Values.observeOnly }}
             - --observe-only

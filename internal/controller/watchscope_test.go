@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/cloudflare/cloudflare-go/v7/accounts"
 	. "github.com/onsi/ginkgo/v2"
@@ -100,6 +101,34 @@ var _ = Describe("WatchScope", func() {
 		Expect(WatchScope{}.String()).To(Equal("every namespace, every resource"))
 		Expect(mustWatchScope("team-b,team-a", "kflare.dev/instance=a", nil).String()).To(Equal(
 			"namespaces team-a, team-b, resources matching kflare.dev/instance=a"))
+		scope, err := WatchScope{}.WithInstanceID("dev")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(scope.String()).To(Equal("every namespace, every resource, instance dev"))
+	})
+
+	Describe("WithInstanceID", func() {
+		It("takes a DNS label, or nothing", func() {
+			for _, id := range []string{"", "dev", "prod-eu-1", strings.Repeat("a", 63)} {
+				scope, err := mustWatchScope("team-a", "", nil).WithInstanceID(id)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(scope.instanceID).To(Equal(id))
+				Expect(scope.namespaces).To(Equal([]string{"team-a"}), "the rest of the scope is kept")
+			}
+		})
+
+		DescribeTable("refuses",
+			func(id string) {
+				_, err := WatchScope{}.WithInstanceID(id)
+				Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf("instance ID %q", id))))
+			},
+			Entry("capitals", "Dev"),
+			Entry("a dot", "dev.eu"),
+			Entry("an underscore", "dev_eu"),
+			Entry("a leading dash", "-dev"),
+			Entry("a trailing dash", "dev-"),
+			Entry("a space", " dev"),
+			Entry("more than 63 characters", strings.Repeat("a", 64)),
+		)
 	})
 
 	Describe("CacheOptions", func() {

@@ -140,7 +140,7 @@ type ruleSpecEnv[O rulesetRuleObject] struct {
 func describeRuleObserve[O rulesetRuleObject](e ruleSpecEnv[O]) {
 	specs, ctx := e.specs, e.ctx
 	sample := specs.samples[0]
-	ref := func(name string) string { return rulesetRuleRef(e.kind, e.ns, name) }
+	ref := func(name string) string { return rulesetRuleRef("", e.kind, e.ns, name) }
 	// seedOutside gives the zone the sample's rule, written outside kflare,
 	// and returns its ID.
 	seedOutside := func() string {
@@ -385,7 +385,7 @@ func describeRuleKind[O rulesetRuleObject](specs ruleKindSpecs[O]) bool {
 		// storedRule returns the rule fake Cloudflare holds for the resource
 		// name in phase.
 		storedRule := func(phase rulesets.Phase, name string) fakeRule {
-			rule, ok := fake.entrypointIn(phase).rule(rulesetRuleRef(kind, ns, name))
+			rule, ok := fake.entrypointIn(phase).rule(rulesetRuleRef("", kind, ns, name))
 			Expect(ok).To(BeTrue(), "Cloudflare has no rule for %s in %s", name, phase)
 			return rule
 		}
@@ -396,7 +396,7 @@ func describeRuleKind[O rulesetRuleObject](specs ruleKindSpecs[O]) bool {
 			if !ok {
 				return false
 			}
-			_, ok = entrypoint.rule(rulesetRuleRef(kind, ns, name))
+			_, ok = entrypoint.rule(rulesetRuleRef("", kind, ns, name))
 			return ok
 		}
 
@@ -417,7 +417,7 @@ func describeRuleKind[O rulesetRuleObject](specs ruleKindSpecs[O]) bool {
 					ZoneID:    rulesTestZone,
 					RulesetID: fake.entrypointIn(sample.phase).id,
 					RuleID:    rule.id(),
-					Ref:       rulesetRuleRef(kind, ns, name),
+					Ref:       rulesetRuleRef("", kind, ns, name),
 					Version:   "1",
 				}))
 			}
@@ -425,7 +425,8 @@ func describeRuleKind[O rulesetRuleObject](specs ruleKindSpecs[O]) bool {
 			By("keeping each phase's rules apart")
 			for i, sample := range specs.samples {
 				name := fmt.Sprintf("sample-%d", i)
-				Expect(refs(fake.entrypointIn(sample.phase).rules)).To(ContainElement(rulesetRuleRef(kind, ns, name)))
+				Expect(refs(fake.entrypointIn(sample.phase).rules)).To(
+					ContainElement(rulesetRuleRef("", kind, ns, name)))
 				peers, _, err := r.rules().peers(ctx, rulesTestZone, sample.phase)
 				Expect(err).NotTo(HaveOccurred())
 				var names []string

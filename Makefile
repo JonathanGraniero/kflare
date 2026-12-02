@@ -220,13 +220,18 @@ helm-lint: helm ## Lint the chart and render it with default and non-default val
 			--set 'watchNamespaces={kflare,team-a}',crds.enabled=false,driftCheckInterval= \
 			--set-string 'watchSelector=kflare.dev/instance in (team-a)' > /dev/null; \
 		$(HELM) template kflare helm/kflare --namespace kflare --kube-version $$v \
-			--set 'watchNamespaces={team-a}',rbac.namespaced=false,leaderElectionID=kflare-team-a > /dev/null; \
+			--set 'watchNamespaces={team-a}',rbac.namespaced=false,leaderElectionID=kflare-team-a \
+			--set instanceID=dev > /dev/null; \
 		$(HELM) template kflare helm/kflare --namespace kflare --kube-version $$v \
 			--set 'secretNamespaces={team-a,team-b}' > /dev/null; \
 		$(HELM) template kflare helm/kflare --namespace kflare --kube-version $$v \
 			--set rbac.clusterWideSecrets=true > /dev/null; \
 		$(HELM) template kflare helm/kflare --namespace default --kube-version $$v \
 			--set allowDefaultNamespace=true > /dev/null; \
+		if $(HELM) template kflare helm/kflare --namespace kflare --kube-version $$v --set instanceID=Dev \
+			> /dev/null 2>&1; then \
+			echo "the chart rendered with an instanceID that is not a DNS label"; exit 1; \
+		fi; \
 		if $(HELM) template kflare helm/kflare --kube-version $$v > /dev/null 2>&1; then \
 			echo "the chart rendered into the default namespace without allowDefaultNamespace"; exit 1; \
 		fi; \

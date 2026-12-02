@@ -76,6 +76,7 @@ func main() {
 	var watchNamespaces string
 	var secretNamespaces string
 	var watchSelector string
+	var instanceID string
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
@@ -97,6 +98,12 @@ func main() {
 		"A label selector, such as kflare.dev/instance=team-a, that the kflare resources and CloudflareAccounts this "+
 			"installation manages must match: it leaves the others alone, their finalizers included. Empty manages "+
 			"all of them.")
+	flag.StringVar(&instanceID, "instance-id", "",
+		"A name for this installation, a DNS label such as dev, that goes into the ref of every rule it writes "+
+			"(WAFCustomRule, RateLimitRule, ManagedRuleset and the Rules kinds), so that installations in other "+
+			"clusters writing rules to the same zone tell their rules apart: their resources may have the same "+
+			"namespaces and names. Empty keeps the refs kflare always wrote. Changing it on an installation that "+
+			"has written rules makes it write new ones, and leaves the old ones in Cloudflare.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", false,
 		"If set, the metrics endpoint is served over HTTPS, and each request must carry a token that the API server "+
 			"authenticates (TokenReview) and authorizes for GET on /metrics (SubjectAccessReview)")
@@ -177,6 +184,8 @@ func main() {
 	exitOnError(err, "invalid --watch-namespaces or --watch-selector")
 	scope, err = scope.WithSecretNamespaces(secretNamespaces)
 	exitOnError(err, "invalid --secret-namespaces")
+	scope, err = scope.WithInstanceID(instanceID)
+	exitOnError(err, "invalid --instance-id")
 	setupLog.Info("managing kflare resources", "scope", scope.String())
 
 	// HTTP/2 stays off unless --enable-http2: the Stream Cancellation and Rapid
