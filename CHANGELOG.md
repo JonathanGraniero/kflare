@@ -12,6 +12,28 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+## v0.6.1 (alpha)
+
+The eleventh alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. Installations
+in several clusters can now write rules to the same Cloudflare zone without taking each other's rules for their own.
+**Manifests and Helm values written for v0.6.0 apply unchanged**: read
+[Upgrading from v0.6.0](#upgrading-from-v060).
+
+```sh
+helm upgrade kflare oci://ghcr.io/jonathangraniero/charts/kflare --version 0.6.1 -n kflare-system \
+  --values kflare-values.yaml
+```
+
+Use the namespace you installed into. The image is `ghcr.io/jonathangraniero/kflare:0.6.1`, for `linux/amd64` and
+`linux/arm64`. The deploy guide's [Verifying a release](docs/deploy.md#verifying-a-release) checks both signatures
+before you install. To install kflare for the first time, follow the
+[README's quickstart](README.md#quickstart-expose-a-service-through-a-cloudflare-tunnel).
+
+### Upgrading from v0.6.0
+
+- **No manifest or values changes.** With the values you have, the chart renders what v0.6.0's did, and the CRDs and
+  the controller's permissions are the same. Rules keep their refs unless you set the new `instanceID`
+
 ### Scoping an installation
 
 - **Installations in several clusters can share a zone's rules**: the chart's `instanceID` (the manager's
@@ -20,7 +42,12 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
   their installations wrote over each other's rule in a shared zone and phase, and deleting the resource in one
   deleted the other's rule. Without `instanceID` the refs are unchanged. Setting it on an installation that has written
   rules makes it write new ones and leave the old ones in Cloudflare, which you delete:
-  [Several clusters sharing a zone](docs/deploy.md#several-clusters-sharing-a-zone) has the steps.
+  [Several clusters sharing a zone](docs/deploy.md#several-clusters-sharing-a-zone) has the steps
+  ([#217](https://github.com/JonathanGraniero/kflare/pull/217)).
+
+### Known limitations
+
+v0.6.0's, unchanged. [ARCHITECTURE.md](ARCHITECTURE.md#known-limitations) explains each.
 
 ## v0.6.0 (alpha)
 
