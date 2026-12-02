@@ -75,9 +75,9 @@ var installedMetricsServer bool
 // upgrade specs upgrade it with, as a user passes the same values again.
 var chartValues string
 
-// secretValues are the values this checkout's chart gets beside chartValues:
-// the namespaces besides the release's where the specs' Tunnels and token
-// Secrets are. A release's chart may not know the value.
+// secretValues are the values the chart gets beside chartValues: the
+// namespaces besides the release's where the specs' Tunnels and token Secrets
+// are. Releases since v0.6.0 know the value and need it.
 var secretValues string
 
 // run is this run's ID, which the live specs name what they create after: the
@@ -192,7 +192,7 @@ var _ = BeforeSuite(func() {
 		managerImageTag, "--set", secretValues}
 	if release := upgradeFrom(); release != "" {
 		By("installing the chart of " + release + ", from its registry, which the upgrade specs upgrade")
-		chart = []string{releasedChart, "--version", strings.TrimPrefix(release, "v")}
+		chart = []string{releasedChart, "--version", strings.TrimPrefix(release, "v"), "--set", secretValues}
 	} else {
 		By("installing the chart, which installs the CRDs, and waiting for the controller")
 	}
