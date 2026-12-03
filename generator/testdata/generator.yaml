@@ -144,6 +144,40 @@ kinds:
       num_items: A number in the OpenAPI spec, not an integer.
       num_referencing_filters: A number in the OpenAPI spec, not an integer.
 
+  # A zone's objects whose calls each return nested objects of types of their own (the certificate, its settings and
+  # lists of its records), converted field by field, and params that are no union, which the hooks finish with an
+  # object the entry ignores.
+  - kind: TestCustomHostname
+    service: custom_hostnames.CustomHostnameService
+    scope: zone
+    shortName: testhostname
+    noun: custom hostname
+    doc: TestCustomHostname is a Cloudflare for SaaS custom hostname.
+    id:
+      field: id
+      status: customHostnameID
+    claimLabel: kflare.dev/test-custom-hostname-id
+    adopt:
+      by: hostname
+    update: Edit
+    sample:
+      hostname: app.customer.example
+      custom_origin_server: origin.example.com
+      custom_origin_sni: app.customer.example
+    fields:
+      hostname:
+        printColumn: Hostname
+    ignore:
+      custom_metadata: A map of strings, which kflare-gen cannot map yet.
+      ssl: An object the hooks send (params).
+      created_at: A time, which kflare-gen cannot map yet.
+      status: A computed enum the test leaves out.
+      verification_errors: A list, which kflare-gen cannot map in status yet.
+      ownership_verification: An object, which kflare-gen cannot map in status yet.
+      ownership_verification_http: An object, which kflare-gen cannot map in status yet.
+    hooks:
+      params: true
+
 # Rule kinds, each from a real cloudflare-go v7 rule type, for the shapes TransformRule does not have.
 ruleKinds:
   # One phase; a required string with a pattern, nested objects, lists of objects, bools, integers, enums, and rules on

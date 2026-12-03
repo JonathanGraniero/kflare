@@ -329,7 +329,7 @@ func sameFields(object, result types.Type, fields []sdkField) error {
 			return fmt.Errorf("it has no %s, which %s reports", f.goName, typeName(object))
 		}
 		from := st.Field(i).Type()
-		if !types.Identical(from, f.typ) && (basicClass(from) == 0 || basicClass(from) != basicClass(f.typ)) {
+		if _, err := newGoFile().convert("v", from, f.typ); err != nil {
 			return fmt.Errorf("its %s is a %s, which kflare-gen cannot convert to the %s %s reports",
 				f.goName, typeName(from), typeName(f.typ), typeName(object))
 		}
