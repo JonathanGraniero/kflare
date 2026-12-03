@@ -1458,3 +1458,18 @@ func (r *crudResourceReconciler[O, A, R, L]) deletingResourcesOf(ctx context.Con
 	return deletingParentOf(ctx, r.Client, dependent, func() client.Object { return r.kind.newObject() }, true,
 		r.kind.dependents)
 }
+
+// convertEach converts each item of in, for the generated code that converts
+// what one call returns into the type another returns, as cloudflare-go v7
+// gives the nested objects of each call's result a type of its own. A nil
+// slice stays nil, as Cloudflare left the field out.
+func convertEach[F, T any](in []F, convert func(F) T) []T {
+	if in == nil {
+		return nil
+	}
+	out := make([]T, len(in))
+	for i, item := range in {
+		out[i] = convert(item)
+	}
+	return out
+}

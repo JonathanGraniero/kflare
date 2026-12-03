@@ -202,6 +202,7 @@ rules:
       # +kflare-gen:begin The kinds in generator/generator.yaml: make codegen keeps this block.
       - cacherules
       - configurationrules
+      - customhostnames
       - d1databases
       - dnsrecords
       - iplists

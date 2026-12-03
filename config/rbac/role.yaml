@@ -38,6 +38,7 @@ rules:
   - cacherules
   - cloudflareaccounts
   - configurationrules
+  - customhostnames
   - d1databases
   - dnsrecords
   - iplists
@@ -69,6 +70,7 @@ rules:
   - cacherules/finalizers
   - cloudflareaccounts/finalizers
   - configurationrules/finalizers
+  - customhostnames/finalizers
   - d1databases/finalizers
   - dnsrecords/finalizers
   - iplists/finalizers
@@ -94,6 +96,7 @@ rules:
   - cacherules/status
   - cloudflareaccounts/status
   - configurationrules/status
+  - customhostnames/status
   - d1databases/status
   - dnsrecords/status
   - iplists/status

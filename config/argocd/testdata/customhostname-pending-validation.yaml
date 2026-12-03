@@ -1,0 +1,48 @@
+apiVersion: kflare.dev/v1alpha1
+kind: CustomHostname
+metadata:
+  creationTimestamp: "2026-12-03T10:02:11Z"
+  finalizers:
+  - kflare.dev/finalizer
+  generation: 1
+  name: app
+  namespace: web
+  resourceVersion: "71402"
+  uid: 3e5a7c9e-1b3d-4f5a-8c7e-9a1b3c5d7e9f
+spec:
+  hostname: app.customer.example
+  ssl:
+    method: txt
+  zoneRef:
+    name: saas
+status:
+  cloudflareMetadata:
+    customHostnameID: 0d89c70d-ad9f-4843-b99f-6cc0252067e9
+    hostnameStatus: pending
+    ownershipVerification:
+      name: _cf-custom-hostname.app.customer.example
+      type: txt
+      value: 5cc07c04-ea62-4a5a-95f0-419334a875a4
+    ownershipVerificationHTTP:
+      body: 5cc07c04-ea62-4a5a-95f0-419334a875a4
+      url: http://app.customer.example/.well-known/cf-custom-hostname-challenge/0d89c70d-ad9f-4843-b99f-6cc0252067e9
+    sslStatus: pending_validation
+    sslValidationRecords:
+    - status: pending
+      txtName: _acme-challenge.app.customer.example
+      txtValue: ca3-574923932a82475cb8592200f1a2a23d
+    verificationErrors:
+    - custom hostname does not CNAME to this zone.
+    zoneID: 023e105f4ecef8ad9ca31a8372d0c353
+  conditions:
+  - lastTransitionTime: "2026-12-03T10:02:13Z"
+    message: 'custom hostname "app.customer.example": hostname pending, certificate pending_validation. The hostname
+      activates once its DNS points to the SaaS zone (a CNAME to the SaaS zone''s target), or, before that, once the
+      TXT record _cf-custom-hostname.app.customer.example holds "5cc07c04-ea62-4a5a-95f0-419334a875a4". The
+      certificate is validated with the TXT record _acme-challenge.app.customer.example with
+      "ca3-574923932a82475cb8592200f1a2a23d". Cloudflare reports: custom hostname does not CNAME to this zone.
+      (status.cloudflareMetadata holds the records and errors)'
+    observedGeneration: 1
+    reason: PendingValidation
+    status: "False"
+    type: Ready

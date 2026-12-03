@@ -99,6 +99,7 @@ rather than creating it.
 | `TunnelConfiguration` | A tunnel's routes, hostname to Service | Account · Cloudflare Tunnel · Edit | [routes](config/samples/cloudflare_v1alpha1_tunnelconfiguration.yaml) |
 | `WorkerScript` | A Worker, from inline code or a ConfigMap, with its bindings | Account · Workers Scripts · Edit | [worker](config/samples/cloudflare_v1alpha1_workerscript.yaml) |
 | `WorkerRoute` | A route from a URL pattern to a Worker | Zone · Workers Routes · Edit | [route](config/samples/cloudflare_v1alpha1_workerroute.yaml) |
+| `CustomHostname` | A Cloudflare for SaaS custom hostname and its certificate, with the records its owner must create; not tested live | Zone · SSL and Certificates · Edit | [hostname](config/samples/cloudflare_v1alpha1_customhostname.yaml) |
 | `KVNamespace` | A Workers KV namespace | Account · Workers KV Storage · Edit | [namespace](config/samples/cloudflare_v1alpha1_kvnamespace.yaml) |
 | `R2Bucket` | An R2 bucket (kflare never deletes its objects); envtest only since 2026-11-17, not tested live | Account · Workers R2 Storage · Edit | [bucket](config/samples/cloudflare_v1alpha1_r2bucket.yaml) |
 | `D1Database` | A D1 database | Account · D1 · Edit | [database](config/samples/cloudflare_v1alpha1_d1database.yaml) |

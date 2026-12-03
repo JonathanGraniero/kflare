@@ -437,6 +437,85 @@ kinds:
       params: true
       specExtras: DNSRecordSpecExtras
 
+  # Cloudflare for SaaS. A custom hostname activates and gets its certificate only once its owner proves control of
+  # it, so a resource waits for that after its sync, and the certificate's settings sit in an object of its own that
+  # the hooks send only when they change: see customhostname_hooks.go.
+  - kind: CustomHostname
+    service: custom_hostnames.CustomHostnameService
+    scope: zone
+    shortName: cfhostname
+    noun: custom hostname
+    doc: |
+      CustomHostname is the Schema for the customhostnames API.
+      It adds a hostname of a customer's domain to a Cloudflare for SaaS zone,
+      with the certificate Cloudflare issues for it. Its status records the
+      records the hostname's owner must create for Cloudflare to activate the
+      hostname and issue the certificate, and it is ready once both are
+      active.
+    id:
+      field: id
+      status: customHostnameID
+      printColumn: Hostname ID
+      doc: CustomHostnameID is the Cloudflare custom hostname identifier.
+    claimLabel: kflare.dev/custom-hostname-id
+    adopt:
+      by: hostname
+    update: Edit
+    sample:
+      hostname: app.customer.example
+      custom_origin_server: origin.example.com
+    fields:
+      hostname:
+        printColumn: Hostname
+        doc: |
+          Hostname is the customer's hostname, such as "app.customer.example",
+          in lowercase. Its owner points it at the zone with a CNAME record.
+          Hostnames are unique within a zone. Immutable, because Cloudflare
+          cannot rename a custom hostname.
+        validation:
+          maxLength: 255
+          pattern: ^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+          reason: >-
+            The spec gives only the length. A hostname is lowercase letters, digits and hyphens between dots, with an
+            optional leading wildcard label; adoption compares it with the hostname Cloudflare lists, exactly, so a
+            spec in capitals would never find its own. Not verified live.
+      custom_origin_server:
+        printColumn: Origin
+        doc: |
+          CustomOriginServer is the origin the hostname's requests go to: a
+          hostname that has a proxied A, AAAA or CNAME record in the zone. When unset,
+          requests go to the zone's fallback origin, and kflare leaves an
+          origin Cloudflare holds alone.
+    ignore:
+      custom_metadata: >-
+        A map of strings, which kflare-gen cannot map yet; per-hostname metadata is for Enterprise zones only.
+      custom_origin_sni: >-
+        In the extras, as customOriginSNI, with CEL rules between it, the hostname and the custom origin, which an
+        entry cannot say: it takes only ":request_host_header:", the hostname or a subdomain of it (Cloudflare's docs,
+        and a live custom hostname read on 2026-12-03). The hooks send and compare it.
+      ssl: In the extras, as ssl; customHostnameNewBody sends it, and the hooks' synced compares and changes it.
+      created_at: A time, which kflare-gen cannot map yet.
+      status: Recorded by the hooks as hostnameStatus, next to the certificate's sslStatus.
+      verification_errors: A list, which kflare-gen cannot map in status yet; the hooks record it.
+      ownership_verification: An object, which kflare-gen cannot map in status yet; the hooks record it.
+      ownership_verification_http: An object, which kflare-gen cannot map in status yet; the hooks record it.
+    hooks:
+      params: true
+      specExtras: CustomHostnameSpecExtras
+      metadataExtras: CustomHostnameMetadataExtras
+      sampleExtras:
+        ssl:
+          method: txt
+          settings:
+            minTLSVersion: "1.2"
+      columns:
+        - name: Status
+          type: string
+          path: .status.cloudflareMetadata.hostnameStatus
+        - name: SSL
+          type: string
+          path: .status.cloudflareMetadata.sslStatus
+
 # The rule kinds kflare-gen generates: each resource manages one rule in a zone's entry point ruleset for a Rulesets
 # phase, through the shared rule controller (internal/controller/rulesetrule_controller.go). A rule kind's spec holds
 # the fields every rule kind shares (RulesetRuleSpec) and the parameters of its action, which kflare-gen builds from

@@ -13,6 +13,7 @@ import (
 	"go/types"
 	"maps"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,15 +63,52 @@ func (f *goFile) typ(t types.Type) string {
 
 // convert returns value, of type from, as type to. Both are basic types or
 // named types of one: a string converts to a string, a bool to a bool and a
-// number to a number.
+// number to a number. Or both are structs, such as the nested objects of the
+// types New, Get and Edit each return for a custom hostname, which hold the
+// same fields under types of their own: each field of to but those JSON
+// leaves out (the SDK's JSON metadata) converts from the field of from with
+// its name. Or both are slices, whose items convert so (convertEach).
 func (f *goFile) convert(value string, from, to types.Type) (string, error) {
 	if types.Identical(from, to) {
 		return value, nil
 	}
-	if class := basicClass(from); class == 0 || class != basicClass(to) {
+	if class := basicClass(from); class != 0 && class == basicClass(to) {
+		return f.typ(to) + "(" + value + ")", nil
+	}
+	fromSlice, fromIsSlice := from.Underlying().(*types.Slice)
+	toSlice, toIsSlice := to.Underlying().(*types.Slice)
+	if fromIsSlice && toIsSlice {
+		item, err := f.convert("v", fromSlice.Elem(), toSlice.Elem())
+		if err != nil {
+			return "", fmt.Errorf("kflare-gen cannot convert a %s to a %s: %w", typeName(from), typeName(to), err)
+		}
+		return fmt.Sprintf("convertEach(%s, func(v %s) %s { return %s })", value, f.typ(fromSlice.Elem()),
+			f.typ(toSlice.Elem()), item), nil
+	}
+	fromStruct, fromIsStruct := from.Underlying().(*types.Struct)
+	toStruct, toIsStruct := to.Underlying().(*types.Struct)
+	if !fromIsStruct || !toIsStruct {
 		return "", fmt.Errorf("kflare-gen cannot convert a %s to a %s", typeName(from), typeName(to))
 	}
-	return f.typ(to) + "(" + value + ")", nil
+	var fields []string
+	for i := range toStruct.NumFields() {
+		field := toStruct.Field(i)
+		if !field.Exported() || reflect.StructTag(toStruct.Tag(i)).Get("json") == "-" {
+			continue
+		}
+		j := slices.IndexFunc(structFields(fromStruct), func(v *types.Var) bool { return v.Name() == field.Name() })
+		if j < 0 {
+			return "", fmt.Errorf("kflare-gen cannot convert a %s to a %s: it has no %s", typeName(from),
+				typeName(to), field.Name())
+		}
+		converted, err := f.convert(value+"."+field.Name(), fromStruct.Field(j).Type(), field.Type())
+		if err != nil {
+			return "", fmt.Errorf("kflare-gen cannot convert a %s to a %s: %s: %w", typeName(from), typeName(to),
+				field.Name(), err)
+		}
+		fields = append(fields, fmt.Sprintf("%s: %s", field.Name(), converted))
+	}
+	return compositeLiteral(f.typ(to), fields), nil
 }
 
 // basicClass returns whether t is a string, a bool or a number type; 0 when it
@@ -599,11 +637,16 @@ func callBody(f *goFile, c *controller, call *sdkCall, statements []string, ret 
 	for _, s := range statements {
 		f.printf("%s\n", s)
 	}
-	if call.body != nil {
+	switch {
+	case call.body != nil:
 		if c.hooks.params() {
 			f.printf("%s(obj, refs, &body)\n", bodyHook(c, call))
 		}
 		f.printf("params.%s = body\n", call.body.goName)
+	case c.hooks.params() && (call == c.create || call == c.update):
+		// A body that is no union is the params themselves: the hooks finish
+		// them, as a custom hostname's ssl, an object the entry ignores.
+		f.printf("%s(obj, refs, &params)\n", bodyHook(c, call))
 	}
 	f.printf("%s\n", ret)
 	return nil
@@ -1293,7 +1336,7 @@ func emitFake(f *goFile, c *controller) error {
 	}
 	f.printf("func (f %s) New(_ %s.Context, params %s,\n_ ...%s) (*%s, error) {\n", fake, ctx, params(c.create), opts,
 		result)
-	f.printf("f.sent = append(f.sent, params)\n%s%s\n}\n\n", fakeBody(f, c.create), ret)
+	f.printf("f.sent = append(f.sent, params)\n%s%s\n}\n\n", fakeBody(f, c, c.create), ret)
 
 	f.printf("func (f %s) Get(_ %s.Context, id string, params %s,\n_ ...%s) (*%s, error) {\n", fake, ctx,
 		params(c.get), opts, object)
@@ -1340,13 +1383,18 @@ func emitFake(f *goFile, c *controller) error {
 	return nil
 }
 
-// fakeBody returns the statement that reads call's union body in the fake: ""
-// for a call without one.
-func fakeBody(f *goFile, call *sdkCall) string {
-	if call.body == nil {
-		return ""
+// fakeBody returns the statement that reads call's body in the fake: its union
+// body, or its params when the hooks finish params that are no union; "" for
+// a call without either.
+func fakeBody(f *goFile, c *controller, call *sdkCall) string {
+	switch {
+	case call.body != nil:
+		return fmt.Sprintf("body := params.%s.(%s)\n", call.body.goName, f.typ(call.body.typ))
+	case c.hooks.params():
+		// The hooks finish params that are no union (callBody).
+		return "body := params\n"
 	}
-	return fmt.Sprintf("body := params.%s.(%s)\n", call.body.goName, f.typ(call.body.typ))
+	return ""
 }
 
 // fakeNewFields returns the fields of the object a kind's fake creates for
@@ -1432,7 +1480,7 @@ func emitFakeUpdate(f *goFile, c *controller, parentID, scope string,
 	}
 	f.printf("func (f %s) %s(_ %s.Context, id string, params %s,\n_ ...%s) (*%s, error) {\n", fake,
 		c.update.name, ctx, f.typ(c.update.params), opts, result)
-	f.printf("%s%s\n}\n\n", fakeBody(f, c.update), ret)
+	f.printf("%s%s\n}\n\n", fakeBody(f, c, c.update), ret)
 	return nil
 }
 

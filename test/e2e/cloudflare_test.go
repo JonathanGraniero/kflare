@@ -24,6 +24,7 @@ import (
 	"time"
 
 	cf "github.com/cloudflare/cloudflare-go"
+	"github.com/cloudflare/cloudflare-go/v7/custom_hostnames"
 	"github.com/cloudflare/cloudflare-go/v7/d1"
 	"github.com/cloudflare/cloudflare-go/v7/managed_transforms"
 	"github.com/cloudflare/cloudflare-go/v7/r2"
@@ -113,6 +114,11 @@ var keptEntrypointPhases = []string{
 // A phase's entry point that the run's rules made is deleted after them, if
 // it is empty then; one the zone already had is left as it is.
 //
+// The CustomHostname spec also needs CF_E2E_CUSTOM_HOSTNAME_DOMAIN, a domain
+// outside CF_E2E_ZONE under which it adds kflare-e2e-<run>.<domain> to the
+// zone, which must have Cloudflare for SaaS with a fallback origin. Nobody
+// creates the hostname's records, so it stays pending; the spec deletes it.
+//
 // Each status the specs wait for is also judged with the health checks
 // docs/deploy.md gives Argo CD and Flux, run as those tools run them
 // (test/gitopshealth), so that the checks are tested on what kflare writes
@@ -139,6 +145,9 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		// transforms is cloudflare-go v7's managed transforms service, which
 		// kflare calls too.
 		transforms *managed_transforms.ManagedTransformService
+		// hostnames is cloudflare-go v7's custom hostnames service, which
+		// kflare calls too.
+		hostnames *custom_hostnames.CustomHostnameService
 		// gitops holds the health checks docs/deploy.md gives Argo CD and Flux.
 		gitops *gitopshealth.Checks
 
@@ -149,6 +158,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		rateLimitKey, listKey, listRuleKey, managedKey, d1Key                 client.ObjectKey
 		urlRewriteKey, requestHeadersKey, responseHeadersKey, redirectKey     client.ObjectKey
 		cacheKey, configurationKey, originKey, managedTransformKey            client.ObjectKey
+		customHostnameKey                                                     client.ObjectKey
 
 		tunnelID, zoneID, recordID, routeID, exclusionID, kvNamespaceID, listID, databaseID string
 		tunnelRecordID                                                                      string
@@ -272,6 +282,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		buckets = r2.NewBucketService(cfClient.V7Options()...)
 		ruleService = rulesets.NewRuleService(cfClient.V7Options()...)
 		transforms = managed_transforms.NewManagedTransformService(cfClient.V7Options()...)
+		hostnames = custom_hostnames.NewCustomHostnameService(cfClient.V7Options()...)
 
 		accountKey = client.ObjectKey{Name: resourceName()}
 		tunnelKey = client.ObjectKey{Namespace: e2eNamespace, Name: "tunnel"}
@@ -300,6 +311,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		configurationKey = client.ObjectKey{Namespace: e2eNamespace, Name: "configuration"}
 		originKey = client.ObjectKey{Namespace: e2eNamespace, Name: "origin"}
 		managedTransformKey = client.ObjectKey{Namespace: e2eNamespace, Name: "managed-transform"}
+		customHostnameKey = client.ObjectKey{Namespace: e2eNamespace, Name: "custom-hostname"}
 
 		DeferCleanup(func() {
 			By("removing anything this run left behind in Cloudflare")
@@ -1207,6 +1219,116 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		setWorker(&corev1.LocalObjectReference{Name: workerKey.Name}, resourceName())
 		By("excluding the sub-path again")
 		setWorker(nil, "")
+	})
+
+	It("adds a custom hostname, reports the records it waits for, changes its certificate and adopts it", func() {
+		domain := os.Getenv("CF_E2E_CUSTOM_HOSTNAME_DOMAIN")
+		if zoneName == "" || domain == "" {
+			Skip("CF_E2E_ZONE and CF_E2E_CUSTOM_HOSTNAME_DOMAIN are not both set")
+		}
+		hostname := resourceName() + "." + domain
+		// find lists the zone's custom hostnames with the run's hostname.
+		find := func() []custom_hostnames.CustomHostnameListResponse {
+			var params custom_hostnames.CustomHostnameListParams
+			params.ZoneID.Value, params.ZoneID.Present = zoneID, true
+			params.Hostname.Value.Exact.Value, params.Hostname.Value.Exact.Present = hostname, true
+			params.Hostname.Present = true
+			res, err := hostnames.List(ctx, params)
+			Expect(err).NotTo(HaveOccurred())
+			return res.Result
+		}
+		get := func(id string) (*custom_hostnames.CustomHostnameGetResponse, error) {
+			var params custom_hostnames.CustomHostnameGetParams
+			params.ZoneID.Value, params.ZoneID.Present = zoneID, true
+			return hostnames.Get(ctx, id, params)
+		}
+		DeferCleanup(func() {
+			for _, listed := range find() {
+				var params custom_hostnames.CustomHostnameDeleteParams
+				params.ZoneID.Value, params.ZoneID.Present = zoneID, true
+				if _, err := hostnames.Delete(ctx, listed.ID, params); err != nil && !cfpkg.IsNotFound(err) {
+					GinkgoWriter.Printf("cleanup: deleting custom hostname %s: %v\n", listed.ID, err)
+				}
+			}
+		})
+		newHostname := func() *cloudflarev1alpha1.CustomHostname {
+			return &cloudflarev1alpha1.CustomHostname{
+				ObjectMeta: objectMeta(customHostnameKey),
+				Spec: cloudflarev1alpha1.CustomHostnameSpec{
+					ZoneRef:  corev1.LocalObjectReference{Name: zoneKey.Name},
+					Hostname: hostname,
+				},
+			}
+		}
+		conditions := func(obj *cloudflarev1alpha1.CustomHostname) func() []metav1.Condition {
+			return func() []metav1.Condition { return obj.Status.Conditions }
+		}
+
+		ch := newHostname()
+		Expect(k8s.Create(ctx, ch)).To(Succeed())
+		expectNotReady(customHostnameKey, ch, conditions(ch), "PendingValidation", gitopshealth.ArgoCDProgressing,
+			gitopshealth.FluxInProgress)
+		id := ch.Status.CloudflareMetadata.CustomHostnameID
+		Expect(id).NotTo(BeEmpty())
+		Expect(ch.Labels).To(HaveKeyWithValue(cloudflarev1alpha1.CustomHostnameIDLabel, id))
+		Expect(ch.Spec.SSL.Method).To(Equal("txt"), "the CRD's default")
+		Expect(ch.Status.CloudflareMetadata.HostnameStatus).To(Equal("pending"))
+		Expect(ch.Status.CloudflareMetadata.OwnershipVerification).NotTo(BeNil())
+		Expect(ch.Status.CloudflareMetadata.OwnershipVerification.Name).To(Equal("_cf-custom-hostname." + hostname))
+		Expect(meta.FindStatusCondition(ch.Status.Conditions, cloudflarev1alpha1.ConditionReady).Message).To(
+			ContainSubstring(ch.Status.CloudflareMetadata.OwnershipVerification.Value))
+		cfHostname, err := get(id)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cfHostname.Hostname).To(Equal(hostname))
+		Expect(cfHostname.SSL.Method).To(Equal(custom_hostnames.DCVMethodTXT))
+		Expect(cfHostname.SSL.Type).To(Equal(custom_hostnames.DomainValidationTypeDv))
+
+		By("waiting for the certificate's validation records, which Cloudflare gives once it has started")
+		Eventually(func(g Gomega) {
+			g.Expect(k8s.Get(ctx, customHostnameKey, ch)).To(Succeed())
+			g.Expect(ch.Status.CloudflareMetadata.SSLValidationRecords).NotTo(BeEmpty())
+			g.Expect(ch.Status.CloudflareMetadata.SSLValidationRecords[0].TXTName).NotTo(BeEmpty())
+		}, 12*time.Minute, e2ePoll).Should(Succeed())
+
+		By("changing the certificate's minimum TLS version in place")
+		patch := client.MergeFrom(ch.DeepCopy())
+		ch.Spec.SSL.Settings = &cloudflarev1alpha1.CustomHostnameSSLSettings{MinTLSVersion: "1.2"}
+		Expect(k8s.Patch(ctx, ch, patch)).To(Succeed())
+		expectNotReady(customHostnameKey, ch, conditions(ch), "PendingValidation", gitopshealth.ArgoCDProgressing,
+			gitopshealth.FluxInProgress)
+		Expect(ch.Status.CloudflareMetadata.CustomHostnameID).To(Equal(id), "the custom hostname changed in place")
+		cfHostname, err = get(id)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(cfHostname.SSL.Settings.MinTLSVersion)).To(Equal("1.2"))
+
+		By("deleting it with the retain policy, which keeps the custom hostname")
+		annotate(ch, map[string]string{reconciler.DeletionPolicyAnnotation: reconciler.DeletionPolicyRetain})
+		Expect(k8s.Delete(ctx, ch)).To(Succeed())
+		expectGone(customHostnameKey, &cloudflarev1alpha1.CustomHostname{})
+		_, err = get(id)
+		Expect(err).NotTo(HaveOccurred(), "the retained custom hostname was deleted")
+
+		By("adopting it with the adopt policy, found by its hostname, and the delete policy")
+		ch = newHostname()
+		ch.Spec.SSL.Settings = &cloudflarev1alpha1.CustomHostnameSSLSettings{MinTLSVersion: "1.2"}
+		ch.Annotations = map[string]string{
+			reconciler.AdoptionPolicyAnnotation: reconciler.AdoptionPolicyAdopt,
+			reconciler.DeletionPolicyAnnotation: reconciler.DeletionPolicyDelete,
+		}
+		Expect(k8s.Create(ctx, ch)).To(Succeed())
+		expectNotReady(customHostnameKey, ch, conditions(ch), "PendingValidation", gitopshealth.ArgoCDProgressing,
+			gitopshealth.FluxInProgress)
+		Expect(ch.Status.CloudflareMetadata.CustomHostnameID).To(Equal(id), "a new custom hostname was created")
+		Expect(ch.Annotations).To(HaveKeyWithValue(reconciler.AdoptedAnnotation, "true"))
+
+		By("deleting it, which deletes the custom hostname")
+		Expect(k8s.Delete(ctx, ch)).To(Succeed())
+		expectGone(customHostnameKey, &cloudflarev1alpha1.CustomHostname{})
+		Eventually(func() bool {
+			_, err := get(id)
+			return cfpkg.IsNotFound(err)
+		}, e2eTimeout, e2ePoll).Should(BeTrue(), "the custom hostname is still in Cloudflare")
+		Expect(find()).To(BeEmpty())
 	})
 
 	It("writes WAF custom rules in priority order, updates a skip rule in place and leaves them alone", func() {
