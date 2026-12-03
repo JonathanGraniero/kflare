@@ -751,6 +751,47 @@ func TestConvert(t *testing.T) {
 			t.Errorf("convert(%s → %s) = %q, want an error", typeName(tc.from), typeName(tc.to), got)
 		}
 	}
+	// Nested objects of their own types convert field by field, leaving out
+	// what JSON leaves out, and lists of them item by item.
+	field := func(name string, t types.Type) *types.Var {
+		return types.NewField(token.NoPos, pkg, name, t, false)
+	}
+	meta := named("metaJSON", types.NewStruct(nil, nil))
+	object := func(name string, kind types.Type) types.Type {
+		return named(name, types.NewStruct([]*types.Var{field("Kind", kind), field("Tags", types.NewSlice(str)),
+			field("JSON", meta)}, []string{`json:"kind"`, `json:"tags"`, `json:"-"`}))
+	}
+	newObject, getObject := object("NewObject", named("NewKind", str)), object("GetObject", named("GetKind", str))
+	for _, tc := range []struct {
+		from, to types.Type
+		want     string
+	}{
+		{newObject, getObject, "things.GetObject{Kind: things.GetKind(v.Kind), Tags: v.Tags}"},
+		{types.NewSlice(newObject), types.NewSlice(getObject),
+			"convertEach(v, func(v things.NewObject) things.GetObject { " +
+				"return things.GetObject{Kind: things.GetKind(v.Kind), Tags: v.Tags} })"},
+	} {
+		got, err := newGoFile().convert("v", tc.from, tc.to)
+		if err != nil || got != tc.want {
+			t.Errorf("convert(%s → %s) = %q, %v, want %q", typeName(tc.from), typeName(tc.to), got, err, tc.want)
+		}
+	}
+	lacking := named("Lacking", types.NewStruct([]*types.Var{field("Tags", types.NewSlice(str))}, nil))
+	for _, tc := range []struct {
+		from, to types.Type
+		want     string
+	}{
+		{lacking, getObject, "it has no Kind"},
+		{named("Other", types.NewStruct([]*types.Var{field("Kind", boolean)}, nil)),
+			named("Wanted", types.NewStruct([]*types.Var{field("Kind", str)}, nil)), "Kind: kflare-gen cannot convert"},
+		{types.NewSlice(boolean), types.NewSlice(str), "cannot convert a []bool to a []string"},
+		{types.NewSlice(str), str, "cannot convert a []string to a string"},
+	} {
+		if got, err := newGoFile().convert("v", tc.from, tc.to); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("convert(%s → %s) = %q, %v, want an error with %q", typeName(tc.from), typeName(tc.to), got,
+				err, tc.want)
+		}
+	}
 	f := newGoFile()
 	if _, err := f.convert("v", str, mode); err != nil || f.imports[pkg.Path()] != "things" {
 		t.Errorf("a conversion to a named type imports its package: %v %v", err, f.imports)

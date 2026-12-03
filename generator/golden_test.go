@@ -155,8 +155,8 @@ func TestKindsPutAnBeforeAVowel(t *testing.T) {
 // golden files.
 func TestGolden(t *testing.T) {
 	files := goldenFiles(t)
-	if want := 5*4 + 5*4 + 4*4; len(files) != want {
-		t.Errorf("generated %d files, want %d: the four files of each of five CRUD kinds, five rule kinds and four "+
+	if want := 6*4 + 5*4 + 4*4; len(files) != want {
+		t.Errorf("generated %d files, want %d: the four files of each of six CRUD kinds, five rule kinds and four "+
 			"settings kinds", len(files), want)
 	}
 	for name, got := range files {
@@ -179,11 +179,13 @@ func TestGolden(t *testing.T) {
 }
 
 // TestGoldenControllerCompiles type-checks the golden controllers and envtest
-// tables of TestKVNamespace, TestList, TestIPList, TestWorkerRoute, the test
-// rule kinds and the test settings kinds in internal/controller, as if they
-// were generated there, with their golden types in api/v1alpha1.
-// controller-gen writes a kind's deepcopy methods, so the test writes the two
-// each kind's types need.
+// tables of TestKVNamespace, TestList, TestIPList, TestWorkerRoute,
+// TestCustomHostname, the test rule kinds and the test settings kinds in
+// internal/controller, as if they were generated there, with their golden
+// types in api/v1alpha1. controller-gen writes a kind's deepcopy methods, so
+// the test writes the two each kind's types need, and TestCustomHostname's
+// hooks, which a kind's hand-written files hold, finish its params with
+// nothing.
 func TestGoldenControllerCompiles(t *testing.T) {
 	root, err := filepath.Abs("..")
 	if err != nil {
@@ -196,8 +198,43 @@ func TestGoldenControllerCompiles(t *testing.T) {
 		}
 		return src
 	}
-	overlay := map[string][]byte{}
-	for _, kind := range []string{"TestKVNamespace", "TestList", "TestIPList", "TestWorkerRoute", "TestExecuteRule",
+	overlay := map[string][]byte{
+		filepath.Join(root, controllerDir, "testcustomhostname_hooks.go"): []byte(`package controller
+
+import (
+	"github.com/cloudflare/cloudflare-go/v7/custom_hostnames"
+
+	cloudflarev1alpha1 "github.com/JonathanGraniero/kflare/api/v1alpha1"
+)
+
+var testCustomHostnameHooks crudHooks[*cloudflarev1alpha1.TestCustomHostname, TestCustomHostnameAPI,
+	custom_hostnames.CustomHostnameGetResponse]
+
+func testCustomHostnameNewBody(*cloudflarev1alpha1.TestCustomHostname, map[string]string,
+	*custom_hostnames.CustomHostnameNewParams) {
+}
+
+func testCustomHostnameEditBody(*cloudflarev1alpha1.TestCustomHostname, map[string]string,
+	*custom_hostnames.CustomHostnameEditParams) {
+}
+`),
+		filepath.Join(root, controllerDir, "testcustomhostname_hooks_test.go"): []byte(`package controller
+
+import "github.com/cloudflare/cloudflare-go/v7/custom_hostnames"
+
+func fakeTestCustomHostnameNewBody(*custom_hostnames.CustomHostnameGetResponse,
+	custom_hostnames.CustomHostnameNewParams) {
+}
+
+func fakeTestCustomHostnameEditBody(*custom_hostnames.CustomHostnameGetResponse,
+	custom_hostnames.CustomHostnameEditParams) {
+}
+
+func fakeTestCustomHostnameSeed(*custom_hostnames.CustomHostnameGetResponse) {}
+`),
+	}
+	for _, kind := range []string{"TestKVNamespace", "TestList", "TestIPList", "TestWorkerRoute", "TestCustomHostname",
+		"TestExecuteRule",
 		"TestSkipRule", "TestCustomRule", "TestManagedRule", "TestRateLimitRule", "TestURLNormalization",
 		"TestManagedTransform", "TestDNSSEC", "TestZoneSettings"} {
 		lower := strings.ToLower(kind)
@@ -232,7 +269,7 @@ func (in *%[1]sList) DeepCopyObject() runtime.Object { out := *in; return &out }
 		scope := pkg.Types.Scope()
 		if scope.Lookup("fakeTestKVNamespaceAPI") != nil && scope.Lookup("fakeTestListAPI") != nil &&
 			scope.Lookup("fakeTestIPListAPI") != nil && scope.Lookup("fakeTestWorkerRouteAPI") != nil &&
-			scope.Lookup("testExecuteRuleKind") != nil &&
+			scope.Lookup("fakeTestCustomHostnameAPI") != nil && scope.Lookup("testExecuteRuleKind") != nil &&
 			scope.Lookup("testSkipRuleKind") != nil && scope.Lookup("testCustomRuleKind") != nil &&
 			scope.Lookup("testManagedRuleKind") != nil &&
 			scope.Lookup("testRateLimitRuleKind") != nil && scope.Lookup("fakeTestURLNormalizationAPI") != nil &&

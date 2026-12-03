@@ -609,6 +609,14 @@ kinds:
 - **Rule fields** (`feat/observe-rule-kinds`, #195): a rule kind's descriptor gains `fields`, the spec field of each
   value of a rule's JSON whose path is not the field's own name: a parameter of its action under `action_parameters.`
   (`emitRuleFieldPaths`); the action and a rule's own fields (`logging`) sit at its root under their names
+- **Nested objects between calls, and params finished without a union** (`feat/generator-nested-objects`,
+  2026-12-03), for custom hostnames: v7 gives each call's nested objects a type of their own
+  (`CustomHostnameNewResponseSSL`, `CustomHostnameGetResponseSSL`, and lists of their records), which `sameFields`
+  refused. `goFile.convert` now converts two structs field by field, by name, leaving out the fields JSON leaves out
+  (the SDK's `JSON` metadata), and two slices item by item through a runtime helper, `convertEach`, which keeps a nil
+  list nil; `sameFields` asks `convert` whether it can. `hooks.params` also covers a service whose New and Update
+  take no union: the generated calls pass their params to `<kind>NewBody` and `<kind><Update>Body`, and the fake
+  reads them as its body (`fakeBody`). The golden kind is TestCustomHostname
 - **Later:** the capabilities the next kinds need, in [Next wave](../CLAUDE.md#next-wave-proposed-2026-10-17):
   services without `New`, and secrets. Also generated live e2e specs, and deploy.md
   permission rows from `x-api-token-group` (API names, while deploy.md uses the dashboard's labels; and the field is
