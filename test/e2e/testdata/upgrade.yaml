@@ -151,6 +151,20 @@ spec:
     name: worker
 ---
 apiVersion: kflare.dev/v1alpha1
+kind: CustomHostname
+metadata:
+  name: custom-hostname
+  namespace: {{ .Namespace }}
+spec:
+  zoneRef:
+    name: zone
+  hostname: {{ .Name }}.example.net
+  ssl:
+    method: txt
+    settings:
+      minTLSVersion: "1.2"
+---
+apiVersion: kflare.dev/v1alpha1
 kind: WAFCustomRule
 metadata:
   name: waf

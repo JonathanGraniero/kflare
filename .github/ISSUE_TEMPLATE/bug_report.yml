@@ -47,6 +47,7 @@ body:
         - TunnelConfiguration
         - WorkerScript
         - WorkerRoute
+        - CustomHostname
         - KVNamespace
         - R2Bucket
         - D1Database

@@ -486,6 +486,7 @@ var readyReasons = []struct {
 	{"False", "NameConflict", ArgoCDDegraded},
 	{"False", "TitleConflict", ArgoCDDegraded},
 	{"False", "PatternConflict", ArgoCDDegraded},
+	{"False", "HostnameConflict", ArgoCDDegraded},
 	{"False", "RulesetConflict", ArgoCDDegraded},
 	{"False", "CredentialsSecretConflict", ArgoCDDegraded},
 	{"False", "AlreadyConfigured", ArgoCDDegraded},
@@ -493,6 +494,10 @@ var readyReasons = []struct {
 
 	// Steps that finish by themselves.
 	{"False", "ReplacingItems", ArgoCDProgressing},
+	// A custom hostname waits for its owner's records, which kflare reports, and Cloudflare's checks; once
+	// Cloudflare gives up on it, a person must act.
+	{"False", "PendingValidation", ArgoCDProgressing},
+	{"False", "ValidationFailed", ArgoCDDegraded},
 
 	// Deletion, which Argo CD reports as Progressing whatever the check says: dependents being deleted, and
 	// Cloudflare refusing to delete an object in use or a bucket that holds objects, which kflare retries.

@@ -12,6 +12,23 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+### New kinds
+
+- **`CustomHostname`**: a Cloudflare for SaaS custom hostname in a Zone, with the domain-validated certificate
+  Cloudflare issues for it (`spec.hostname`, immutable; `customOriginServer`; `customOriginSNI`, which takes
+  `:request_host_header:`, the hostname or a subdomain of it; `ssl.method` `txt` or `http`, and optionally its bundle
+  method, certificate authority and TLS settings). Its status records the records the hostname's owner must create
+  (`ownershipVerification`, `sslValidationRecords`) and Cloudflare's statuses and errors. It is `Ready` once the
+  hostname and its certificate are active; until then it reports `PendingValidation`, with both statuses and the
+  records in its message (for a hostname still proxied on another Cloudflare zone, that only its DNS pointing to the
+  SaaS zone activates it), and checks again every 5 minutes, and `ValidationFailed` once Cloudflare gives up. It
+  adopts by hostname and reports `HostnameConflict`, as the other kinds do. A change of `spec.ssl` is sent alone, and
+  restarts the certificate's validation. Deleting it takes the hostname off Cloudflare. The token needs Zone · SSL and
+  Certificates · Edit ([permissions](docs/deploy.md#1-create-a-cloudflare-api-token)). Not yet tested live
+- The Argo CD and Flux health checks report `ValidationFailed` and `HostnameConflict` as Degraded and Failed: update
+  the copies in your Argo CD or Flux configuration from the deploy guide's
+  [Health checks in Argo CD and Flux](docs/deploy.md#health-checks-in-argo-cd-and-flux)
+
 ## v0.6.1 (alpha)
 
 The eleventh alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. Installations
