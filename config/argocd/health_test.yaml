@@ -78,3 +78,18 @@ tests:
     status: Progressing
     message: Cloudflare is replacing the list's items
   inputPath: testdata/iplist-replacing-items.yaml
+- healthStatus:
+    status: Progressing
+    message: 'custom hostname "app.customer.example": hostname pending, certificate pending_validation. The hostname
+      activates once its DNS points to the SaaS zone (a CNAME to the SaaS zone''s target), or, before that, once the
+      TXT record _cf-custom-hostname.app.customer.example holds "5cc07c04-ea62-4a5a-95f0-419334a875a4". The
+      certificate is validated with the TXT record _acme-challenge.app.customer.example with
+      "ca3-574923932a82475cb8592200f1a2a23d". Cloudflare reports: custom hostname does not CNAME to this zone.
+      (status.cloudflareMetadata holds the records and errors)'
+  inputPath: testdata/customhostname-pending-validation.yaml
+- healthStatus:
+    status: Degraded
+    message: 'custom hostname "app.customer.example": hostname active, certificate validation_timed_out. Cloudflare
+      reports: TXT record not found. Fix what Cloudflare reports, then change spec.ssl, or delete and recreate the
+      resource, to request the certificate again'
+  inputPath: testdata/customhostname-validation-failed.yaml

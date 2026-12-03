@@ -26,6 +26,9 @@ func SetupGeneratedReconcilers(mgr ctrl.Manager) error {
 	if err := (&ConfigurationRuleReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the ConfigurationRule controller: %w", err)
 	}
+	if err := (&CustomHostnameReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the CustomHostname controller: %w", err)
+	}
 	if err := (&D1DatabaseReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the D1Database controller: %w", err)
 	}
@@ -112,6 +115,8 @@ var generatedZoneDependents = []dependentKind{
 		func(obj *cloudflarev1alpha1.CacheRule) []string { return []string{obj.Spec.ZoneRef.Name} }),
 	dependents("ConfigurationRule", func() client.ObjectList { return &cloudflarev1alpha1.ConfigurationRuleList{} },
 		func(obj *cloudflarev1alpha1.ConfigurationRule) []string { return []string{obj.Spec.ZoneRef.Name} }),
+	dependents("CustomHostname", func() client.ObjectList { return &cloudflarev1alpha1.CustomHostnameList{} },
+		func(obj *cloudflarev1alpha1.CustomHostname) []string { return []string{obj.Spec.ZoneRef.Name} }),
 	sharedZoneDependents("DNSRecord", func() client.ObjectList { return &cloudflarev1alpha1.DNSRecordList{} },
 		func(obj *cloudflarev1alpha1.DNSRecord) (cloudflarev1alpha1.ZoneReference, string) {
 			return obj.Spec.ZoneRef, obj.Spec.Name

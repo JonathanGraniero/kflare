@@ -37,3 +37,7 @@ tests:
   inputPath: ../argocd/testdata/tunnel-already-exists.yaml
 - status: InProgress
   inputPath: ../argocd/testdata/iplist-replacing-items.yaml
+- status: InProgress
+  inputPath: ../argocd/testdata/customhostname-pending-validation.yaml
+- status: Failed
+  inputPath: ../argocd/testdata/customhostname-validation-failed.yaml

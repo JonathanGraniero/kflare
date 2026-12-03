@@ -81,6 +81,10 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_E2E_ZONE: ${{ vars.CF_E2E_ZONE }}
+          # A domain outside CF_E2E_ZONE for the CustomHostname spec, which
+          # skips without it: the zone needs Cloudflare for SaaS and a fallback
+          # origin, and the token SSL and Certificates Edit.
+          CF_E2E_CUSTOM_HOSTNAME_DOMAIN: ${{ vars.CF_E2E_CUSTOM_HOSTNAME_DOMAIN }}
         run: |
           if [[ -z "$CF_API_TOKEN" || -z "$CF_ACCOUNT_ID" || -z "$CF_E2E_ZONE" ]]; then
             echo "::error::The CF_API_TOKEN and CF_ACCOUNT_ID secrets and the CF_E2E_ZONE variable are not set" \

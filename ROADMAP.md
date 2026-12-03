@@ -16,6 +16,7 @@ since what people ask for decides the order. What a release may change meanwhile
 | Security | `WAFCustomRule`, `RateLimitRule`, `ManagedRuleset`, `IPList` |
 | Rules (the products that replace Page Rules) | `TransformRule`, `RedirectRule`, `CacheRule`, `ConfigurationRule`, `OriginRule` |
 | Zone settings | `ManagedTransform` |
+| Cloudflare for SaaS | `CustomHostname` (envtest only so far: its live spec needs a zone with Cloudflare for SaaS) |
 
 Each is tested live against a real Cloudflare account on the Free plan, in GitHub Actions, with an API token holding
 only the permissions the [deploy guide](docs/deploy.md) lists. The exception is `R2Bucket`: since 2026-11-17 the test

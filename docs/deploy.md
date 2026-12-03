@@ -50,6 +50,7 @@ Create an API token in the Cloudflare dashboard (**My Profile → API Tokens**, 
 | `Tunnel`, `TunnelConfiguration` | Account · Cloudflare Tunnel · Edit |
 | `WorkerScript` | Account · Workers Scripts · Edit |
 | `WorkerRoute` | Zone · Workers Routes · Edit |
+| `CustomHostname` | Zone · SSL and Certificates · Edit, on a zone with Cloudflare for SaaS |
 | `KVNamespace` | Account · Workers KV Storage · Edit |
 | `R2Bucket` | Account · Workers R2 Storage · Edit |
 | `D1Database` | Account · D1 · Edit |
@@ -66,7 +67,8 @@ These are enough on their own: in October 2026 a token holding only them (with Z
 ran kflare's full live test suite against an existing zone, and again before v0.2.0 with `ManagedTransform`'s row,
 which came later. kflare also asks Cloudflare about the token itself, its status and expiry, which takes no permission:
 in November 2026 a token holding only Account Settings Read was verified, active, disabled and expired. `R2Bucket`'s
-row has not been checked live since 2026-11-17, when the test account's R2 subscription ended.
+row has not been checked live since 2026-11-17, when the test account's R2 subscription ended. `CustomHostname`'s row
+is what Cloudflare's API description names for its calls (`SSL and Certificates Write`), not yet checked live.
 Scope zone permissions to the zones kflare should manage. Note the account ID, shown on the account's overview page.
 
 ## 2. Install the chart
@@ -225,7 +227,8 @@ The reasons a person must act on, which [Troubleshooting](#troubleshooting) expl
 (`TerminalError`); kflare cannot build a client from the token (`InvalidToken`); Cloudflare reports the account's
 token as expired or disabled (`TokenExpired`, `TokenDisabled`); another resource manages the
 Cloudflare object or configures the same settings (`NameConflict`, `TitleConflict`, `PatternConflict`,
-`RulesetConflict`, `CredentialsSecretConflict`, `AlreadyConfigured`, `TunnelAlreadyConfigured`); the object exists,
+`HostnameConflict`, `RulesetConflict`, `CredentialsSecretConflict`, `AlreadyConfigured`, `TunnelAlreadyConfigured`);
+Cloudflare gave up activating a custom hostname or issuing its certificate (`ValidationFailed`); the object exists,
 or is missing, against the adoption policy (`AlreadyExists`, `NotFound`, `InvalidAdoptionPolicy`); an observed
 resource's object differs from its spec, or cannot be observed (`DriftDetected`, `ObserveNotSupported`,
 `InvalidManagementPolicy`); a setting is wrong
@@ -233,7 +236,8 @@ resource's object differs from its spec, or cannot be observed (`DriftDetected`,
 `R2BucketJurisdictionUnsupported`, `TokenKeyMissing`, `ScriptKeyMissing`, `BindingSecretKeyMissing`); the account, or
 a resource referenced, is outside what the installation watches (`NotWatched`), or a Secret is in a namespace where
 it may not use Secrets (`SecretNamespaceNotAllowed`). kflare retries any other reason, or waits for what it names to
-appear or become ready.
+appear or become ready. A `CustomHostname` waiting for its owner's DNS records (`PendingValidation`) is
+Progressing: Cloudflare activates it by itself once they are in place, and status lists them.
 
 [kstatus]: https://github.com/kubernetes-sigs/cli-utils/tree/master/pkg/kstatus
 
@@ -306,10 +310,13 @@ data:
           NameConflict = true,
           TitleConflict = true,
           PatternConflict = true,
+          HostnameConflict = true,
           RulesetConflict = true,
           CredentialsSecretConflict = true,
           AlreadyConfigured = true,
           TunnelAlreadyConfigured = true,
+          -- Cloudflare gave up activating a custom hostname or issuing its certificate
+          ValidationFailed = true,
         }
 
         local hs = {}
@@ -486,8 +493,8 @@ spec:
         'AccountMismatch', 'InvalidAllowedNamespaces', 'R2BucketJurisdictionUnsupported', 'TokenKeyMissing',
         'ScriptKeyMissing', 'BindingSecretKeyMissing', 'AlreadyExists', 'NotFound', 'InvalidAdoptionPolicy',
         'DriftDetected', 'ObserveNotSupported', 'InvalidManagementPolicy',
-        'NameConflict', 'TitleConflict', 'PatternConflict', 'RulesetConflict', 'CredentialsSecretConflict',
-        'AlreadyConfigured', 'TunnelAlreadyConfigured'])
+        'NameConflict', 'TitleConflict', 'PatternConflict', 'HostnameConflict', 'RulesetConflict',
+        'CredentialsSecretConflict', 'AlreadyConfigured', 'TunnelAlreadyConfigured', 'ValidationFailed'])
       current: >-
         status.conditions.exists(c, c.type == 'Ready' && c.status == 'True' && c.observedGeneration ==
         metadata.generation)
@@ -515,8 +522,8 @@ spec:
         'AccountMismatch', 'InvalidAllowedNamespaces', 'R2BucketJurisdictionUnsupported', 'TokenKeyMissing',
         'ScriptKeyMissing', 'BindingSecretKeyMissing', 'AlreadyExists', 'NotFound', 'InvalidAdoptionPolicy',
         'DriftDetected', 'ObserveNotSupported', 'InvalidManagementPolicy',
-        'NameConflict', 'TitleConflict', 'PatternConflict', 'RulesetConflict', 'CredentialsSecretConflict',
-        'AlreadyConfigured', 'TunnelAlreadyConfigured'])
+        'NameConflict', 'TitleConflict', 'PatternConflict', 'HostnameConflict', 'RulesetConflict',
+        'CredentialsSecretConflict', 'AlreadyConfigured', 'TunnelAlreadyConfigured', 'ValidationFailed'])
       current: >-
         status.conditions.exists(c, c.type == 'Ready' && c.status == 'True' && c.observedGeneration ==
         metadata.generation)
@@ -589,6 +596,7 @@ Every other kind references the account (or a resource that does). Examples are 
 | `TunnelConfiguration` | Namespaced | `tunnelRef` (same namespace) | [tunnel configuration](../config/samples/cloudflare_v1alpha1_tunnelconfiguration.yaml) |
 | `WorkerScript` | Namespaced | `accountRef` | [worker](../config/samples/cloudflare_v1alpha1_workerscript.yaml) |
 | `WorkerRoute` | Namespaced | `zoneRef`, optional `workerScriptRef` (same namespace) | [route](../config/samples/cloudflare_v1alpha1_workerroute.yaml) |
+| `CustomHostname` | Namespaced | `zoneRef` (same namespace; a Cloudflare for SaaS zone) | [custom hostname](../config/samples/cloudflare_v1alpha1_customhostname.yaml) |
 | `KVNamespace` | Namespaced | `accountRef`; WorkerScripts bind it with `kvNamespaceRef` | [KV namespace](../config/samples/cloudflare_v1alpha1_kvnamespace.yaml) |
 | `R2Bucket` | Namespaced | `accountRef`; WorkerScripts bind it with `r2BucketRef` | [R2 bucket](../config/samples/cloudflare_v1alpha1_r2bucket.yaml) |
 | `D1Database` | Namespaced | `accountRef` | [D1 database](../config/samples/cloudflare_v1alpha1_d1database.yaml) |
@@ -1692,6 +1700,7 @@ spec still describes the same object:
 |---|---|
 | `DNSRecord` | `zoneRef`'s zone, `name`, `type` and `content` (or `data`, or `tunnelRef`'s tunnel) |
 | `WorkerRoute` | `zoneRef`'s zone and `pattern` |
+| `CustomHostname` | `zoneRef`'s zone and `hostname` |
 | `Tunnel`, `KVNamespace`, `D1Database`, `IPList`, `WorkerScript` | account and `name` (a KVNamespace's `title`) |
 | `R2Bucket` | account, `name` and `jurisdiction` |
 | `TunnelConfiguration` | `tunnelRef`'s tunnel |
@@ -1700,8 +1709,8 @@ What happens, in the order a GitOps tool that applies first and prunes afterward
 step works the same way):
 
 1. The new resource is created. It reports `Ready=False` with the kind's conflict reason (`NameConflict`,
-   `TitleConflict`, `PatternConflict` or `TunnelAlreadyConfigured`) and changes nothing while the old one manages the
-   object. Argo CD shows it Degraded and Flux as failed until the old resource is pruned
+   `TitleConflict`, `PatternConflict`, `HostnameConflict` or `TunnelAlreadyConfigured`) and changes nothing while the
+   old one manages the object. Argo CD shows it Degraded and Flux as failed until the old resource is pruned
 2. The old resource is deleted. Instead of deleting the object, kflare hands it to the new resource and records an Event
    with reason `HandedOff` on both. Nothing is written to Cloudflare: a DNS record keeps resolving and keeps its ID, a
    KV namespace or a D1 database keeps its data, a tunnel keeps its ID, token and connections
@@ -1900,7 +1909,7 @@ Order matters, because kflare's finalizers need the controller running to clean 
    bucket that still holds objects is not deleted: empty it, or annotate the R2Bucket `retain`.
 
    ```sh
-   kubectl delete zones.kflare.dev,dnsrecords.kflare.dev,workerroutes.kflare.dev,wafcustomrules.kflare.dev,ratelimitrules.kflare.dev,managedrulesets.kflare.dev,transformrules.kflare.dev,redirectrules.kflare.dev,cacherules.kflare.dev,configurationrules.kflare.dev,originrules.kflare.dev,managedtransforms.kflare.dev,iplists.kflare.dev,tunnels.kflare.dev,tunnelconfigurations.kflare.dev,workerscripts.kflare.dev,kvnamespaces.kflare.dev,r2buckets.kflare.dev,d1databases.kflare.dev --all -A
+   kubectl delete zones.kflare.dev,dnsrecords.kflare.dev,workerroutes.kflare.dev,customhostnames.kflare.dev,wafcustomrules.kflare.dev,ratelimitrules.kflare.dev,managedrulesets.kflare.dev,transformrules.kflare.dev,redirectrules.kflare.dev,cacherules.kflare.dev,configurationrules.kflare.dev,originrules.kflare.dev,managedtransforms.kflare.dev,iplists.kflare.dev,tunnels.kflare.dev,tunnelconfigurations.kflare.dev,workerscripts.kflare.dev,kvnamespaces.kflare.dev,r2buckets.kflare.dev,d1databases.kflare.dev --all -A
    kubectl delete cloudflareaccounts.kflare.dev --all
    ```
 
@@ -1971,6 +1980,10 @@ kubectl -n kflare logs -l app.kubernetes.io/name=kflare --prefix --tail=-1   # t
 | `InvalidManagementPolicy` | `kflare.dev/management-policy` holds a value other than `observe` and `manage`. kflare makes no Cloudflare call for the resource, and does not finish deleting it | Fix or remove the annotation |
 | `PatternConflict` | Another `WorkerRoute` already manages a route with this pattern in the same Cloudflare zone | Keep one WorkerRoute per pattern. After a rename, the new resource reports it until the old one is deleted ([Renaming a resource](#renaming-a-resource)) |
 | `TerminalError` (WorkerRoute) | A message with `Route pattern must include zone name` (10022): the pattern's hostname is not in the referenced zone | Fix `spec.pattern` or `spec.zoneRef` |
+| `PendingValidation` | A `CustomHostname`'s hostname or certificate is not active yet: Cloudflare waits for its owner to prove control of the hostname and to let the certificate authority validate it. The message names each record, and `status.cloudflareMetadata` holds them: `ownershipVerification` (a TXT record `_cf-custom-hostname.<hostname>`, not needed once the hostname is a CNAME to the zone), or `ownershipVerificationHTTP` (a token at a URL of the hostname), and `sslValidationRecords` (a TXT record `_acme-challenge.<hostname>` with `ssl.method: txt`, or a token at a URL with `http`). A renewal may ask for new ones. The message opens with both statuses: `hostname pending, certificate active` is a certificate issued ahead of its hostname. When it says the hostname is proxied on another Cloudflare zone, Cloudflare reported that no ownership record or token can activate it | Have the hostname's owner create the records in their DNS (and point the hostname at the zone with a CNAME). A hostname proxied on another Cloudflare zone activates only once its DNS record there points to the SaaS zone: change it when you are ready to move its traffic, which the certificate, if already active, is ready for. kflare reads the hostname again every 5 minutes, and is `Ready` once Cloudflare reports both active. `verificationErrors` and `sslValidationErrors` say what Cloudflare found so far |
+| `ValidationFailed` | Cloudflare gave up on a `CustomHostname`: the hostname is blocked, or moved (it no longer points at the zone), or the certificate's validation, issuance or deployment timed out, or it expired. The message gives Cloudflare's errors | Fix what they report (a missing or wrong TXT record, a CAA record that forbids the certificate authority, a CNAME that points elsewhere; a blocked hostname needs Cloudflare's support), then request the certificate again: change `spec.ssl`, for example its `method`, or delete and recreate the resource, which needs new records |
+| `HostnameConflict` | Another `CustomHostname` already manages a custom hostname with this hostname in the same Cloudflare zone | Keep one CustomHostname per hostname. After a rename, the new resource reports it until the old one is deleted ([Renaming a resource](#renaming-a-resource)) |
+| `TerminalError` (CustomHostname) | Cloudflare refused the custom hostname, for example because the zone does not have Cloudflare for SaaS or a fallback origin, its quota of custom hostnames is used, `customOriginServer` has no proxied A, AAAA or CNAME record in the zone, or `customOriginSNI` needs an entitlement the zone lacks | Read the message; enable Cloudflare for SaaS and set the zone's fallback origin, or fix the spec |
 | `WorkerScriptNotFound`, `WorkerScriptNotReady`, `AccountMismatch` | The route's WorkerScript is missing, not uploaded yet, or in a different account than the zone | Check the WorkerScript; it must use the zone's account |
 | `AccountMismatch` (DNSRecord) | The Tunnel the record's `tunnelRef` names uses another `CloudflareAccount` than the record's Zone | Use the zone's account for the Tunnel: Cloudflare routes a tunnel's traffic only for DNS records in the tunnel's account |
 | `TitleConflict` | Another `KVNamespace` already manages a namespace with this title | Keep one KVNamespace per title. After a rename, the new resource reports it until the old one is deleted ([Renaming a resource](#renaming-a-resource)) |

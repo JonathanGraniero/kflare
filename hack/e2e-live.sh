@@ -6,7 +6,8 @@
 # Usage: hack/e2e-live.sh [go test flags...]
 #
 # The current context must be a kind cluster (KFLARE_E2E_ANY_CONTEXT=1 allows another). CF_API_TOKEN, CF_ACCOUNT_ID
-# and CF_E2E_ZONE enable the Cloudflare specs; without them every live spec skips.
+# and CF_E2E_ZONE enable the Cloudflare specs; without them every live spec skips. CF_E2E_CUSTOM_HOSTNAME_DOMAIN enables
+# the CustomHostname spec, on a CF_E2E_ZONE with Cloudflare for SaaS.
 #
 # In order:
 #   1. Takes a lock, so two runs from this machine never overlap: a Free zone holds one rate limiting rule and a Free
@@ -38,7 +39,7 @@ if [[ "$context" != kind-* && "${KFLARE_E2E_ANY_CONTEXT:-}" != 1 ]]; then
   say "the current context is $context, not a kind cluster (set KFLARE_E2E_ANY_CONTEXT=1 to run anyway)"
   exit 2
 fi
-for v in CF_API_TOKEN CF_ACCOUNT_ID CF_E2E_ZONE; do
+for v in CF_API_TOKEN CF_ACCOUNT_ID CF_E2E_ZONE CF_E2E_CUSTOM_HOSTNAME_DOMAIN; do
   [[ -n "${!v:-}" ]] || say "$v is not set, so the specs that need it skip"
 done
 
