@@ -166,7 +166,9 @@ type hooksConfig struct {
 	// with the resource and what its references give, and the entry may ignore
 	// a field the body requires, which those functions then set. The generated
 	// fake passes the body the same way to fake<Kind>NewBody and
-	// fake<Kind><Update>Body, in the test files.
+	// fake<Kind><Update>Body, in the test files. For a service whose New and
+	// Update take no union, the body is their params, which the same functions
+	// finish with what the entry ignores, such as a custom hostname's ssl.
 	Params bool `json:"params,omitempty"`
 }
 

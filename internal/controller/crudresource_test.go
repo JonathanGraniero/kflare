@@ -72,3 +72,12 @@ var _ = Describe("findInPages", func() {
 		Expect(err).To(MatchError("unavailable"))
 	})
 })
+
+var _ = Describe("convertEach", func() {
+	It("converts each item in order, and keeps a list Cloudflare left out nil", func() {
+		Expect(convertEach([]int{1, 2, 3}, func(i int) string { return string(rune('a' + i)) })).To(
+			Equal([]string{"b", "c", "d"}))
+		Expect(convertEach([]int{}, func(int) string { return "" })).To(Equal([]string{}))
+		Expect(convertEach[int, string](nil, func(int) string { return "" })).To(BeNil())
+	})
+})
