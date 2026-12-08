@@ -68,7 +68,8 @@ ran kflare's full live test suite against an existing zone, and again before v0.
 which came later. kflare also asks Cloudflare about the token itself, its status and expiry, which takes no permission:
 in November 2026 a token holding only Account Settings Read was verified, active, disabled and expired. `R2Bucket`'s
 row has not been checked live since 2026-11-17, when the test account's R2 subscription ended. `CustomHostname`'s row
-is what Cloudflare's API description names for its calls (`SSL and Certificates Write`), not yet checked live.
+was checked live in December 2026, with a
+custom hostname that stayed pending.
 Scope zone permissions to the zones kflare should manage. Note the account ID, shown on the account's overview page.
 
 ## 2. Install the chart

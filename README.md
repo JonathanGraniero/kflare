@@ -36,7 +36,7 @@ in `kflare-example`, where kflare writes the tunnel's token, so create it first 
 ```sh
 kubectl create namespace kflare-example
 helm install kflare oci://ghcr.io/jonathangraniero/charts/kflare \
-  --version 0.6.1 --namespace kflare --create-namespace \
+  --version 0.6.2 --namespace kflare --create-namespace \
   --set 'secretNamespaces={kflare-example}'
 kubectl -n kflare rollout status deployment/kflare
 ```
@@ -67,7 +67,7 @@ your existing domain, a `Tunnel`, its `TunnelConfiguration`, a `DNSRecord` point
 tunnel, and a `cloudflared` Deployment that connects it. Apply it with your domain in place of `example.com`:
 
 ```sh
-curl -sSL https://raw.githubusercontent.com/JonathanGraniero/kflare/v0.6.1/examples/expose-a-service/expose-a-service.yaml \
+curl -sSL https://raw.githubusercontent.com/JonathanGraniero/kflare/v0.6.2/examples/expose-a-service/expose-a-service.yaml \
   | sed 's/example\.com/your-domain.com/g' | kubectl apply -f -
 
 kubectl -n kflare-example wait --for=condition=Ready dnsrecords.kflare.dev/hello --timeout=5m
@@ -99,7 +99,7 @@ rather than creating it.
 | `TunnelConfiguration` | A tunnel's routes, hostname to Service | Account · Cloudflare Tunnel · Edit | [routes](config/samples/cloudflare_v1alpha1_tunnelconfiguration.yaml) |
 | `WorkerScript` | A Worker, from inline code or a ConfigMap, with its bindings | Account · Workers Scripts · Edit | [worker](config/samples/cloudflare_v1alpha1_workerscript.yaml) |
 | `WorkerRoute` | A route from a URL pattern to a Worker | Zone · Workers Routes · Edit | [route](config/samples/cloudflare_v1alpha1_workerroute.yaml) |
-| `CustomHostname` | A Cloudflare for SaaS custom hostname and its certificate, with the records its owner must create; not tested live | Zone · SSL and Certificates · Edit | [hostname](config/samples/cloudflare_v1alpha1_customhostname.yaml) |
+| `CustomHostname` | A Cloudflare for SaaS custom hostname and its certificate, with the records its owner must create | Zone · SSL and Certificates · Edit | [hostname](config/samples/cloudflare_v1alpha1_customhostname.yaml) |
 | `KVNamespace` | A Workers KV namespace | Account · Workers KV Storage · Edit | [namespace](config/samples/cloudflare_v1alpha1_kvnamespace.yaml) |
 | `R2Bucket` | An R2 bucket (kflare never deletes its objects); envtest only since 2026-11-17, not tested live | Account · Workers R2 Storage · Edit | [bucket](config/samples/cloudflare_v1alpha1_r2bucket.yaml) |
 | `D1Database` | A D1 database | Account · D1 · Edit | [database](config/samples/cloudflare_v1alpha1_d1database.yaml) |
