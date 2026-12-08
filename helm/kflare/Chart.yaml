@@ -78,6 +78,12 @@ annotations:
       kind: ConfigurationRule
       name: configurationrules.kflare.dev
       version: v1alpha1
+    - description: CustomHostname adds a hostname of a customer's domain to a Cloudflare
+        for SaaS zone, with the certificate Cloudflare issues for it.
+      displayName: CustomHostname
+      kind: CustomHostname
+      name: customhostnames.kflare.dev
+      version: v1alpha1
     - description: D1Database represents a Cloudflare D1 database.
       displayName: D1Database
       kind: D1Database
@@ -238,6 +244,22 @@ annotations:
         rocketLoader: false
         securityLevel: high
         ssl: strict
+        zoneRef:
+          name: example-zone
+    - apiVersion: kflare.dev/v1alpha1
+      kind: CustomHostname
+      metadata:
+        annotations:
+          kflare.dev/deletion-policy: retain
+        name: example-customhostname
+        namespace: default
+      spec:
+        customOriginServer: origin.example.com
+        hostname: app.customer.example
+        ssl:
+          method: txt
+          settings:
+            minTLSVersion: "1.2"
         zoneRef:
           name: example-zone
     - apiVersion: kflare.dev/v1alpha1

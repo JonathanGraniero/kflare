@@ -159,6 +159,11 @@ var _ = Describe("Upgrade from the last release", Ordered, Label("upgrade"), fun
 			// R2 is off: the test account's R2 subscription was cancelled (2026-11-17). Delete this and withoutR2
 			// once it is paid for again.
 			theirs, ours = withoutR2(theirs), []byte(withoutR2(string(ours)))
+			// A custom hostname needs a zone with Cloudflare for SaaS, and is never Ready without its owner's
+			// records, which nobody creates for the run's hostname. Delete this and withoutCustomHostname once the
+			// test zone has Cloudflare for SaaS and the specs take PendingValidation for a CustomHostname's settled
+			// state.
+			theirs, ours = withoutCustomHostname(theirs), []byte(withoutCustomHostname(string(ours)))
 		}
 		released, err = renderManifests(theirs, data)
 		Expect(err).NotTo(HaveOccurred(), "%s's %s", release, upgradeManifests)
@@ -449,6 +454,34 @@ func TestWithoutR2(t *testing.T) {
 	}
 }
 
+// TestWithoutCustomHostname checks that withoutCustomHostname leaves only the CustomHostname out of this checkout's
+// upgrade manifests.
+func TestWithoutCustomHostname(t *testing.T) {
+	root, err := utils.GetProjectDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(filepath.Join(root, upgradeManifests))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := newManifestData("abc123", upgradeNamespace, placeholderZone, placeholderAccountID)
+	all, err := renderManifests(string(text), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := renderManifests(withoutCustomHostname(string(text)), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := len(m.objects), len(all.objects)-1; got != want {
+		t.Errorf("%d objects, want %d: only the CustomHostname goes", got, want)
+	}
+	if strings.Contains(m.yaml, "CustomHostname") {
+		t.Errorf("a CustomHostname left in:\n%s", m.yaml)
+	}
+}
+
 // manifestProblems returns what is wrong with m, the upgrade manifests, for
 // CRDs of kinds: each object must be a named kflare resource, held once, and
 // every kind must have one.
@@ -615,6 +648,13 @@ func withoutR2(text string) string {
 	})
 	return strings.Replace(strings.Join(docs, "\n---\n"),
 		"  - name: ASSETS\n    r2BucketRef:\n      name: bucket\n", "", 1)
+}
+
+// withoutCustomHostname drops the CustomHostname from the upgrade manifests' template text.
+func withoutCustomHostname(text string) string {
+	return strings.Join(slices.DeleteFunc(strings.Split(text, "\n---\n"), func(doc string) bool {
+		return strings.Contains(doc, "\nkind: CustomHostname\n")
+	}), "\n---\n")
 }
 
 // renderManifests renders the template text with data.

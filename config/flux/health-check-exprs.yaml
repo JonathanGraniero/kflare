@@ -15,8 +15,8 @@
     'InvalidAllowedNamespaces', 'R2BucketJurisdictionUnsupported',
     'TokenKeyMissing', 'ScriptKeyMissing', 'BindingSecretKeyMissing', 'AlreadyExists', 'NotFound',
     'InvalidAdoptionPolicy', 'DriftDetected', 'ObserveNotSupported', 'InvalidManagementPolicy',
-    'NameConflict', 'TitleConflict', 'PatternConflict', 'RulesetConflict',
-    'CredentialsSecretConflict', 'AlreadyConfigured', 'TunnelAlreadyConfigured'])
+    'NameConflict', 'TitleConflict', 'PatternConflict', 'HostnameConflict', 'RulesetConflict',
+    'CredentialsSecretConflict', 'AlreadyConfigured', 'TunnelAlreadyConfigured', 'ValidationFailed'])
   current: >-
     status.conditions.exists(c, c.type == 'Ready' && c.status == 'True'
     && c.observedGeneration == metadata.generation)

@@ -12,6 +12,7 @@ Secret (API token)
        ├─ Zone (namespaced)
        │    ├─ DNSRecord (same namespace, via zoneRef; tunnelRef points it at a Tunnel)
        │    ├─ WorkerRoute (same namespace, via zoneRef; runs a WorkerScript)
+       │    ├─ CustomHostname (same namespace, via zoneRef; a Cloudflare for SaaS zone)
        │    ├─ WAFCustomRule (same namespace, via zoneRef)
        │    ├─ RateLimitRule (same namespace, via zoneRef)
        │    ├─ ManagedRuleset (same namespace, via zoneRef)
@@ -132,7 +133,8 @@ kflare's. And a proxied record's TTL is always automatic: Cloudflare stores 1 wh
 another `ttl` on any proxied record, which would otherwise be written again on every reconcile.
 
 Every kind but CloudflareAccount runs this loop through a shared reconciler: KVNamespace, D1Database, R2Bucket,
-WorkerRoute, IPList, Tunnel, DNSRecord, Zone, TunnelConfiguration and WorkerScript through the shared CRUD reconciler
+WorkerRoute, CustomHostname, IPList, Tunnel, DNSRecord, Zone, TunnelConfiguration and WorkerScript through the shared
+CRUD reconciler
 (`internal/controller/crudresource_controller.go`), what a kind does beyond the loop being its hooks
 (`internal/controller/<kind>_hooks.go`), WAFCustomRule,
 RateLimitRule, ManagedRuleset, TransformRule, RedirectRule, CacheRule, ConfigurationRule and OriginRule through the
@@ -208,6 +210,7 @@ What each controller compares when it does reconcile:
 | `D1Database` | Existence only: recreated, empty, if deleted externally. Its name, jurisdiction and location hint are fixed at creation |
 | `R2Bucket` | Storage class (changed in place); recreated, empty, if deleted externally. Its name and jurisdiction cannot change and its location is fixed at creation. Workers bind a bucket by name, so they keep working with the recreated bucket without a re-upload (verified live) |
 | `WorkerRoute` | Pattern and the Worker it runs; recreated if deleted externally, including when Cloudflare deletes it together with its Worker |
+| `CustomHostname` | Custom origin server and SNI, when set, changed in place; the certificate's validation method, and its bundle method, certificate authority and TLS settings when set, changed in place by sending the `ssl` object alone, which restarts the certificate's validation. Recreated if deleted externally. Also reads the hostname's and the certificate's status on each reconcile, and every 5 minutes until both are active (see [Custom hostnames](#custom-hostnames)) |
 | `ManagedTransform` | Whether each managed transform its spec lists is on, by ID. The transforms it does not list are neither compared nor changed |
 | `WAFCustomRule`, `RateLimitRule`, `ManagedRuleset`, `TransformRule`, `RedirectRule`, `CacheRule`, `ConfigurationRule`, `OriginRule` | The rule's whole definition: expression, action and its parameters, enabled, description, for a rate limiting rule how it counts (characteristics, period, requests per period, mitigation timeout, counting expression, origin requests only), for a managed ruleset deployment the ruleset and its overrides, and for a transform rule its URL rewrite or header changes. Also its place among kflare's rules in the zone and phase (see [Rules](#rules)). Recreated if deleted externally |
 
@@ -378,6 +381,7 @@ reconcile failed before it recorded its object.
 | `D1Database` | The database named `spec.name` in the account (names are unique per account) unless another D1Database manages it, in which case it reports `NameConflict` and retries every minute. An adopted database keeps its jurisdiction and location; `spec.jurisdiction` and `spec.primaryLocationHint` only apply when kflare creates the database. |
 | `R2Bucket` | The bucket named `spec.name` in `spec.jurisdiction` (names are unique per account and jurisdiction) unless another R2Bucket in that jurisdiction for the same Cloudflare account manages it, in which case it reports `NameConflict` and retries every minute. An adopted bucket keeps its location, and takes the spec's storage class; `spec.locationHint` only applies when kflare creates the bucket. |
 | `WorkerRoute` | The route with the same pattern in the zone (patterns are unique per zone) unless another WorkerRoute for the same Cloudflare zone manages it, through any Zone, in which case the WorkerRoute reports `PatternConflict` and retries every minute. An adopted route takes the spec's Worker, or none. |
+| `CustomHostname` | The custom hostname with the same hostname in the zone (hostnames are unique per zone), found with Cloudflare's `hostname.exact` filter, unless another CustomHostname for the same Cloudflare zone manages it, through any Zone, in which case the CustomHostname reports `HostnameConflict` and retries every minute. An adopted custom hostname takes the spec's origin and certificate settings: one whose certificate differs gets the spec's `ssl` object, which restarts its validation. |
 | `ManagedTransform` | The zone's managed transforms, when any of them is on and this ManagedTransform did not turn it on: a zone with all of them off counts as none. Adopting them leaves the transforms the spec does not list as they are. When several ManagedTransforms point at one Cloudflare zone, across namespaces, the one that configures it keeps it, and otherwise the oldest takes it; the others report `AlreadyConfigured` and check again every minute. |
 | `WAFCustomRule`, `RateLimitRule`, `ManagedRuleset`, `TransformRule`, `RedirectRule`, `CacheRule`, `ConfigurationRule`, `OriginRule` | Nothing, whatever the policy. A rule is kflare's only if it carries the ref kflare derives for the resource (see [Rules](#rules)); rules created outside kflare are never touched. A zone deploys a managed ruleset at most once, so while a rule kflare does not manage deploys it, the ManagedRuleset reports `RulesetConflict` and checks again every minute. |
 
@@ -388,24 +392,25 @@ The adoption and deletion policy annotations are modelled on those of AWS Contro
 ### Ownership of the shared CRUD reconciler's kinds
 
 DNSRecord stores the Cloudflare record ID it manages in the `kflare.dev/record-id` label, WorkerRoute its route ID in
-`kflare.dev/route-id`, KVNamespace its namespace ID in `kflare.dev/kv-namespace-id`, D1Database its database ID in
-`kflare.dev/d1-database-id`, IPList its list ID in `kflare.dev/ip-list-id`, Tunnel its tunnel ID in
-`kflare.dev/tunnel-id`, TunnelConfiguration its tunnel's ID in `kflare.dev/tunnel-configuration-id` and WorkerScript its
-Worker's name in `kflare.dev/worker-name`; each claims the object before doing anything else with it
-(`internal/controller/ownership.go`, and `claimant` in the shared CRUD reconciler). A Zone records its zone in
-`kflare.dev/zone-id` too, but claims nothing by it: two Zones in different namespaces can point at one Cloudflare zone.
-A resource whose status never recorded its object still deletes it, through this label.
-Adoption skips any object another resource of the same kind already carries in its label, across all namespaces,
-because two Zone resources in different namespaces can point at the same Cloudflare zone. Cloudflare record tags would be
-a Cloudflare-side alternative, but they are only available on paid plans.
+`kflare.dev/route-id`, CustomHostname its custom hostname's ID in `kflare.dev/custom-hostname-id`, KVNamespace its
+namespace ID in `kflare.dev/kv-namespace-id`, D1Database its database ID in `kflare.dev/d1-database-id`, IPList its list
+ID in `kflare.dev/ip-list-id`, Tunnel its tunnel ID in `kflare.dev/tunnel-id`, TunnelConfiguration its tunnel's ID in
+`kflare.dev/tunnel-configuration-id` and WorkerScript its Worker's name in `kflare.dev/worker-name`; each claims the
+object before doing anything else with it (`internal/controller/ownership.go`, and `claimant` in the shared CRUD
+reconciler). A Zone records its zone in `kflare.dev/zone-id` too, but claims nothing by it: two Zones in different
+namespaces can point at one Cloudflare zone. A resource whose status never recorded its object still deletes it, through
+this label. Adoption skips any object another resource of the same kind already carries in its label, across all
+namespaces, because two Zone resources in different namespaces can point at the same Cloudflare zone. Cloudflare record
+tags would be a Cloudflare-side alternative, but they are only available on paid plans.
 
 An R2 bucket has no ID, so R2Bucket claims the bucket name in `kflare.dev/r2-bucket-name`. Bucket names are only unique
 within an account and its jurisdiction, so a claim blocks another R2Bucket only when both name the same jurisdiction and
 point at the same Cloudflare account, through the same CloudflareAccount or two that share an account ID. The shared
 CRUD reconciler counts the claims of KVNamespace and D1Database the same way, though their IDs are unique anyway, and
-WorkerRoute's within a Cloudflare zone: through the same Zone, or two Zones for the same zone, in any namespace. A
-resource whose CloudflareAccount or Zone is gone manages nothing, so its claim does not count. An R2Bucket that never
-claimed its bucket, for example one reporting `NameConflict`, leaves the bucket alone when it is deleted.
+WorkerRoute's and CustomHostname's within a Cloudflare zone: through the same Zone, or two Zones for the same zone, in
+any namespace. A resource whose CloudflareAccount or Zone is gone manages nothing, so its claim does not count. An
+R2Bucket that never claimed its bucket, for example one reporting `NameConflict`, leaves the bucket alone when it is
+deleted.
 
 A resource finds, adopts or creates its object, and claims it, while no other resource of its kind does so with the
 same key in the same account or zone (see [Reconciles at once](#reconciles-at-once)).
@@ -420,15 +425,16 @@ A resource's name is not what names its Cloudflare object: `spec.name`, a title 
 resource with the old one's spec followed by the old one's deletion, describes no change in Cloudflare, and generated
 manifests rename often: a kustomize `namePrefix`, a Helm `fullnameOverride`, a cdk8s construct ID. While the old
 resource is there, the new one reports the kind's conflict reason (`NameConflict`, `TitleConflict`, `PatternConflict`,
-`TunnelAlreadyConfigured`), whatever its adoption policy. Deleting the object with the old resource, for the new one to
-create it again, would take a DNS record out of its zone for a while, and a KV namespace's or a D1 database's data for
-good.
+`HostnameConflict`, `TunnelAlreadyConfigured`), whatever its adoption policy. Deleting the object with the old resource,
+for the new one to create it again, would take a DNS record out of its zone for a while, and a KV namespace's or a D1
+database's data for good.
 
 So when a resource of the shared CRUD reconciler's kinds is deleted, kflare first looks for its successor (`handOff` and
 `successor` in `internal/controller/crudresource_controller.go`): another resource of the kind
 
 - in the same namespace, and not being deleted itself
-- that describes the same object: the same key (`spec.name`, a KVNamespace's title, a WorkerRoute's pattern), and for an
+- that describes the same object: the same key (`spec.name`, a KVNamespace's title, a WorkerRoute's pattern, a
+  CustomHostname's hostname), and for an
   R2Bucket the same jurisdiction. A DNSRecord's name does not tell the members of a record set apart, so its successor
   has the same name, type and content (or data, or Tunnel). A TunnelConfiguration's has the same Tunnel
 - whose object is in the same Cloudflare account or zone, through the same `CloudflareAccount` or `Zone` or another one
@@ -484,6 +490,50 @@ Not handed off:
   waits with `RulesetConflict` instead, and deploys on its retry after the old one's is deleted
 - **The settings kinds** (`ManagedTransform`): deleting the resource that configures the zone resets its settings, and
   the next resource then writes them again
+
+### Custom hostnames
+
+A `CustomHostname` adds a hostname of a customer's domain to a Cloudflare for SaaS zone (`POST
+/zones/{zone_id}/custom_hostnames`), with a domain-validated certificate. Cloudflare serves the hostname only once its
+owner has proven control of it and its certificate is issued, which takes records in the owner's DNS that kflare
+cannot create: the hostname is in their zone, not the SaaS zone. So a synced CustomHostname is not yet ready:
+
+- Its status records what Cloudflare reports: `hostnameStatus` and `sslStatus`, the TXT record that verifies ownership
+  (`ownershipVerification`) or the HTTP token that does (`ownershipVerificationHTTP`), the certificate's validation
+  records (`sslValidationRecords`: a TXT name and value with `ssl.method: txt`, a URL and body with `http`), and
+  Cloudflare's errors (`verificationErrors`, `sslValidationErrors`)
+- `Ready` is `True` (`Synced`) once the hostname is `active` (or `active_redeploying`) and its certificate `active`.
+  Until then it is `False` with `PendingValidation`, and kflare reads the hostname again every 5 minutes: Cloudflare
+  activates it by itself once the records are in place. Argo CD shows it Progressing, Flux InProgress. The message
+  opens with both statuses (`hostname pending, certificate active`), so a certificate issued ahead of its hostname
+  shows, then says what activates the hostname: its DNS pointing to the SaaS zone, or the ownership TXT record before
+  that. Then the records the certificate waits for, and Cloudflare's errors
+- A hostname still proxied on another Cloudflare zone cannot be activated by the ownership TXT record or HTTP token:
+  Cloudflare reports so in `verificationErrors` ("The hostname is using Cloudflare and cannot be activated with an TXT
+  or HTTP validation token. To activate the custom hostname, the DNS target needs to point to the SaaS zone"), with no
+  code, and its certificate can still become `active` through its own TXT record. kflare finds those words in the
+  errors, and the message then says that only the hostname's DNS pointing to the SaaS zone activates it, and leaves
+  the ownership record out
+- Once Cloudflare gives up (a hostname `blocked`, `pending_blocked`, `moved`, `test_blocked` or `test_failed`, or a
+  certificate whose initialization, validation, issuance or deployment timed out, or that expired), `Ready` is `False`
+  with `ValidationFailed` and Cloudflare's errors, which a person must act on (Degraded, Failed). kflare does not ask
+  for a new certificate by itself, as it does not retry a `TerminalError`: changing `spec.ssl` does, or deleting and
+  recreating the resource. It keeps reading the hostname every 5 minutes, without writing
+- A certificate's renewal may need new validation records, with `txt` (Cloudflare's docs): the resource reports
+  `PendingValidation` with them again while the old certificate still serves
+
+The certificate's settings are the custom hostname's `ssl` object. Cloudflare validates the certificate again on any
+`ssl` object it is sent (its docs say to send the same one again to retry), so kflare never sends it with a change of
+the origin: the generated update sends the origin alone, and the kind's hooks (`customhostname_hooks.go`) compare
+`spec.ssl` on their own and send the whole object, alone, only when it differs. The validation method is always
+compared; the bundle method, certificate authority and TLS settings only when the spec sets them, as Cloudflare fills
+in its own. The custom origin server and SNI are compared only when set too: removing one from the spec leaves
+Cloudflare's as it is. The SNI (`customOriginSNI`, Cloudflare's SNI rewrites, which need an entitlement) takes only
+`:request_host_header:`, the hostname or a subdomain of it, with a custom origin and a hostname that is no wildcard: the
+CRD refuses anything else, and an Origin Rule's SNI override takes precedence over it. The hostname is immutable, and
+its CRD takes it in lowercase only, as adoption compares it with the hostname Cloudflare lists. Adoption asks Cloudflare
+for the hostname alone (`hostname.exact`), as a SaaS zone may hold thousands, and checks what it is given. An observed
+CustomHostname records the statuses too, and names the `ssl` fields its certificate differs in.
 
 ### Rules
 
@@ -831,6 +881,11 @@ Per-resource details:
 - **KVNamespace** deletion deletes the namespace **and all of its data**. Set the retain policy on namespaces holding data
   you need to keep.
 - **D1Database** deletion deletes the database **and all of its data**, likewise.
+- **CustomHostname** deletion deletes the custom hostname, and with it its certificate: Cloudflare stops serving the
+  hostname at once, so its owner's traffic, which still reaches the zone through their CNAME, fails until the hostname
+  is added again, and a new custom hostname needs its ownership and certificate validated again, with new records. Set
+  the retain policy on a hostname in use, for example while moving it to another resource (a rename is handed over
+  without a call, see [Renaming a resource](#renaming-a-resource)).
 - **WAFCustomRule**, **RateLimitRule**, **TransformRule**, **RedirectRule**, **CacheRule**, **ConfigurationRule** and
   **OriginRule** deletion deletes the resource's rule, found by its ref. The zone's other rules and its entry point
   stay.
@@ -855,7 +910,8 @@ resource that still needs its parent for its own cleanup. Parents therefore keep
 
 - A `CloudflareAccount` waits for the Zones, Tunnels, WorkerScripts and IPLists that reference it, and for the resources
   of every generated kind of an account, KVNamespaces and R2Buckets among them.
-- A `Zone` waits for its DNSRecords and the resources of every generated kind of a zone: WorkerRoutes and every rule and
+- A `Zone` waits for its DNSRecords and the resources of every generated kind of a zone: WorkerRoutes, CustomHostnames
+  and every rule and
   settings kind,
   WAFCustomRules, RateLimitRules, ManagedRulesets, TransformRules, RedirectRules, CacheRules, ConfigurationRules,
   OriginRules and ManagedTransforms among them: a ManagedTransform needs its Zone to reset the zone's managed
@@ -872,9 +928,9 @@ resource that still needs its parent for its own cleanup. Parents therefore keep
 Each child therefore cleans up with its own deletion policy even when its parent is retained. The live e2e suite deletes
 everything in one pass and checks Cloudflare afterwards.
 
-A DNSRecord, WorkerRoute, rule, ManagedTransform or TunnelConfiguration whose parent is nevertheless gone (its
-finalizer was removed by hand) cannot resolve credentials. It skips the Cloudflare call so its own deletion does not
-hang, and leaves its Cloudflare object, or the zone's settings, as they are.
+A DNSRecord, WorkerRoute, CustomHostname, rule, ManagedTransform or TunnelConfiguration whose parent is nevertheless
+gone (its finalizer was removed by hand) cannot resolve credentials. It skips the Cloudflare call so its own deletion
+does not hang, and leaves its Cloudflare object, or the zone's settings, as they are.
 
 A resource in a namespace its account no longer allows ends the same way: no Cloudflare call, and its finalizer goes, so
 its Cloudflare object stays. A Warning Event with reason `AccountNotAllowed` says so. Keeping the finalizer until
@@ -911,6 +967,10 @@ a token Secret in a namespace where the installation may no longer use Secrets, 
 - **No ownership marker on the Cloudflare side, except for rules.** kflare tracks what it owns only in Kubernetes, so if
   the cluster's resources are lost, it cannot tell its objects apart from anyone else's. Rules are the exception: their
   ref marks them (see [Rules](#rules)).
+- **A CustomHostname leaves what it does not set.** Removing `customOriginServer` or `customOriginSNI` from the spec,
+  or a setting of `spec.ssl`, keeps Cloudflare's value rather than reset it, and kflare creates none of the records
+  its owner must create. Its per-hostname metadata, wildcard certificates, custom certificates and ciphers are not in
+  the kind yet.
 - **Rule order covers kflare's rules only.** A rule created outside kflare keeps its place, so it cannot be ordered
   relative to kflare's rules.
 - **An installation sees its own scope only.** What keeps two resources from managing one Cloudflare object (claims,

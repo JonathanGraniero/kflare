@@ -420,6 +420,7 @@ shared machinery once; each rule CRD on top of it is mostly types plus a convers
 | Code generator: `feat/cloudflare-go-v7` … `feat/generator-rule-kinds` (8 PRs) | none: `kflare-gen` and the shared CRUD reconciler; KVNamespace moves onto them; the first new generated kind and the first generated rule kind (see [Code generator](../generator/CLAUDE.md#code-generator-kflare-gen)) | — | ✅ 8 of 8 (`feat/cloudflare-go-v7` … `feat/generator-rule-kinds`); decided 2026-10-13 |
 | `feat/d1-database-controller` | `D1Database` | code generator (PR 6) | ✅ Generated end to end. Free: 10 databases, 500 MB each, 5 GB in total |
 | `feat/managed-transform-controller` | `ManagedTransform` | code generator (settings kinds) | ✅ Generated, the first settings kind. Free: all six transforms, none conflicting |
+| `feat/custom-hostname` | `CustomHostname` | code generator (CRUD kinds, hooks) | 🚧 Generated, envtest only: not yet checked live (see [its section](#branch-featcustom-hostname)). Free: 100 custom hostnames with Cloudflare for SaaS, per Cloudflare's docs |
 | `feat/generator-rule-kinds` | `TransformRule` | code generator (rule kinds) | ✅ Generated, the first rule kind (the code generator's PR 8). Free: 10 rules across its three phases, no regex |
 | `feat/redirect-rule-controller` | `RedirectRule` | code generator (rule kinds) | ✅ Generated. Free: 10 rules ✔, no regex ✔ |
 | `feat/cache-rule-controller` | `CacheRule` | code generator (rule kinds) | ✅ Generated. Free: 10 rules ✔; of a custom cache key, only leaving out the query string ✔ |
@@ -467,6 +468,7 @@ names; deploy.md uses the dashboard's labels, so look those up when each branch 
 | `OriginRule` | Origin Write | ✅ added on `kflare.dev` 2026-10-15; dry runs and ten probe rules written and deleted (2026-10-18); written, updated and deleted by the e2e (run `2748f8`); enough on its own (2026-10-19, see below) |
 | `ManagedTransform` | Managed headers Write | ✅ added on `kflare.dev` to the dev and CI tokens on 2026-10-23, with the user's OK (not a Rulesets endpoint, so no dry run; an empty PATCH was refused on 2026-10-17 with Config Settings Write, which the OpenAPI spec lists for it); written, changed and reset by the e2e (run `3f5c86`, 23 of 27 with the dev token). Checked on its own before v0.2.0: the CI token, holding exactly deploy.md's permissions with Zone Read (read back 2026-10-26: 7 account, 10 zone; not Account Rulesets Read, which Cloudflare's documentation also lists for the PATCH), passed the whole live suite in GitHub Actions (run 40254222769, e2e run `5a099c`, 27 of 27) |
 | `IPList` | Account Rule Lists Write (account) | ✅ create, replace and delete verified 2026-10-13; enough on its own |
+| `CustomHostname` | SSL and Certificates Write (the OpenAPI spec's `x-api-token-group` for its create, edit and delete; Read covers its reads); Zone · SSL and Certificates · Edit in the dashboard | ❌ not checked live: the dev token's permissions and a zone with Cloudflare for SaaS are to confirm |
 | `D1Database` | D1 Write (account) | ✅ create, read, list and delete verified 2026-10-15; enough on its own (2026-10-15, see below) |
 | `AccessGroup`, `AccessPolicy`, `AccessApplication` | Access: Organizations, Identity Providers, and Groups Write; Access: Apps and Policies Write (account) | ✅, but Access is not enabled |
 
@@ -1368,6 +1370,63 @@ afterwards):**
 - Needs the account-level **D1: Edit** permission (the API's D1 Write), which is enough on its own (verified
   2026-10-15, see Token permissions)
 
+
+#### Branch: `feat/custom-hostname`
+**Depends on:** the code generator's CRUD kinds and hooks
+**Status:** 🚧 Built and tested on envtest; nothing below was checked live
+
+A Cloudflare for SaaS custom hostname in a zone (`/zones/{zone_id}/custom_hostnames`, cloudflare-go v7's
+`custom_hostnames.CustomHostnameService`), with its domain-validated certificate. Built as a contribution from a fork,
+without Cloudflare credentials: every Cloudflare behavior below is from Cloudflare's docs and API description, not a
+live probe, but for what the owner checked on 2026-12-03 against Cloudflare's docs and a live custom hostname (below).
+
+- **The SNI, checked live by the owner (2026-12-03).** `custom_origin_sni` takes no arbitrary hostname: left out, the
+  SNI is the custom origin's name; `":request_host_header:"` sends the Host header; or the custom hostname itself or
+  a subdomain of it. SNI rewrites need an entitlement, and an Origin Rule's SNI override takes precedence. The spec's
+  `customOriginSNI` is in the extras with CEL rules for those values; the CRD also refuses it with a wildcard hostname
+  and without `customOriginServer`, from Cloudflare's docs ("not supported for wildcard custom hostnames") and API
+  description ("not configurable with default/fallback origin server"), not checked live. The live hostname reported
+  `"custom_origin_sni": ":request_host_header:"`, `status: pending`, `ssl.status: pending_validation`,
+  `ownership_verification` (`type: txt`, `name: _cf-custom-hostname.<host>`, a UUID `value`),
+  `ownership_verification_http` (`http_url`, `http_body`), `verification_errors` (strings) and
+  `ssl.validation_records` (`status`, `txt_name`, `txt_value`): the shapes status records
+- **A hostname proxied on another Cloudflare zone, checked live by the owner (2026-12-03).** It cannot activate by the
+  ownership TXT record or HTTP token: `verification_errors` held "The hostname is using Cloudflare and cannot be
+  activated with an TXT or HTTP validation token. To activate the custom hostname, the DNS target needs to point to
+  the SaaS zone", without a code, and the hostname stayed `pending` while its certificate went `active` through the
+  `_acme-challenge` TXT record (`ssl.validation_records` empty once active, `certificate_authority: google`).
+  Cloudflare's docs say the same: pre-validation does not move a hostname already on Cloudflare, only its DNS target
+  does. So `PendingValidation`'s message opens with both statuses, and, when an error holds "is using Cloudflare" or
+  "point to the SaaS zone" (any case), says that only the DNS activates the hostname and leaves the ownership record
+  out. kflare keeps checking every 5 minutes, and asks for no new validation by itself after a timeout: a person
+  changes the spec
+
+- [x] Its entry in `generator/generator.yaml`: zone-scoped, adopted by `hostname` (`HostnameConflict`), `Edit` as its
+  update, `customOriginServer` compared when set. Ignored: `custom_metadata` (a map; Enterprise), `created_at`, and
+  `custom_origin_sni`, `ssl`, `status`, `verification_errors`, `ownership_verification` and
+  `ownership_verification_http`, which the hooks send or record (`CustomHostnameSpecExtras`,
+  `CustomHostnameMetadataExtras`)
+- [x] Two kflare-gen capabilities it needed, in their own pull request first (`feat/generator-nested-objects`, with
+  TestCustomHostname as its golden kind): the calls' results convert into Get's object field by field through nested
+  objects and lists of them (`goFile.convert`, `convertEach`), as v7 gives each call's nested objects a type of its
+  own; and `hooks.params` finishes params that are no union (`<kind>NewBody` gets `&params`)
+- [x] Hooks (`customhostname_hooks.go`): a `find` with Cloudflare's `hostname.exact` filter, checked client-side; the
+  `ssl` object sent on create, and on a change only alone and only when `spec.ssl` differs (Cloudflare validates the
+  certificate again on any `ssl` object it is sent, per its docs); `synced` records the statuses and records, and
+  reports `PendingValidation` or `ValidationFailed`, checking again every 5 minutes
+- [x] envtest specs: the generated table, and the hooks' specs (pending to active, each failed status, the http
+  method, renewals, drift of each `ssl` field, the origin and the certificate in two writes, observed, adoption by the
+  filter in a later page, failures). Mutation check: see the pull request
+- [x] Live e2e spec, which skips without `CF_E2E_ZONE` and `CF_E2E_CUSTOM_HOSTNAME_DOMAIN`
+- [ ] Checked live, on a zone with Cloudflare for SaaS and a fallback origin, all to write down here: the permission
+  (SSL and Certificates Write alone, and whether Read is needed for the reads); a new hostname's response
+  (`status: pending`, `ssl.status` `initializing` then `pending_validation`, when `ssl.validation_records` appear);
+  that `hostname.exact` filters the list; that Cloudflare stores hostnames in lowercase; that a PATCH without `ssl`
+  leaves the certificate and its validation alone, and that one with `ssl` restarts validation; what a PATCH of
+  `custom_origin_server` to `""` does (kflare never sends it); the codes of refusals (no SaaS, quota, an origin
+  without a proxied record, SNI without its entitlement or without a custom origin, a duplicate hostname);
+  `ssl.settings` and `bundle_method` on a non-Enterprise zone; DELETE's answer and a GET after it (404, or a `deleted`
+  status the `gone` hook would need)
 
 #### Branch: `feat/generate-remaining-kinds`
 

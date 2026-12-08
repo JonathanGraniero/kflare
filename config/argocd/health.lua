@@ -48,10 +48,13 @@ local needsPerson = {
   NameConflict = true,
   TitleConflict = true,
   PatternConflict = true,
+  HostnameConflict = true,
   RulesetConflict = true,
   CredentialsSecretConflict = true,
   AlreadyConfigured = true,
   TunnelAlreadyConfigured = true,
+  -- Cloudflare gave up activating a custom hostname or issuing its certificate
+  ValidationFailed = true,
 }
 
 local hs = {}
