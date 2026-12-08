@@ -420,7 +420,7 @@ shared machinery once; each rule CRD on top of it is mostly types plus a convers
 | Code generator: `feat/cloudflare-go-v7` … `feat/generator-rule-kinds` (8 PRs) | none: `kflare-gen` and the shared CRUD reconciler; KVNamespace moves onto them; the first new generated kind and the first generated rule kind (see [Code generator](../generator/CLAUDE.md#code-generator-kflare-gen)) | — | ✅ 8 of 8 (`feat/cloudflare-go-v7` … `feat/generator-rule-kinds`); decided 2026-10-13 |
 | `feat/d1-database-controller` | `D1Database` | code generator (PR 6) | ✅ Generated end to end. Free: 10 databases, 500 MB each, 5 GB in total |
 | `feat/managed-transform-controller` | `ManagedTransform` | code generator (settings kinds) | ✅ Generated, the first settings kind. Free: all six transforms, none conflicting |
-| `feat/custom-hostname` | `CustomHostname` | code generator (CRUD kinds, hooks) | 🚧 Generated, envtest only: not yet checked live (see [its section](#branch-featcustom-hostname)). Free: 100 custom hostnames with Cloudflare for SaaS, per Cloudflare's docs |
+| `feat/custom-hostname` | `CustomHostname` | code generator (CRUD kinds, hooks) | ✅ Checked live on 2026-12-07 up to `PendingValidation` (see [its section](#branch-featcustom-hostname)). Free: 100 custom hostnames with Cloudflare for SaaS, per Cloudflare's docs |
 | `feat/generator-rule-kinds` | `TransformRule` | code generator (rule kinds) | ✅ Generated, the first rule kind (the code generator's PR 8). Free: 10 rules across its three phases, no regex |
 | `feat/redirect-rule-controller` | `RedirectRule` | code generator (rule kinds) | ✅ Generated. Free: 10 rules ✔, no regex ✔ |
 | `feat/cache-rule-controller` | `CacheRule` | code generator (rule kinds) | ✅ Generated. Free: 10 rules ✔; of a custom cache key, only leaving out the query string ✔ |
@@ -468,7 +468,7 @@ names; deploy.md uses the dashboard's labels, so look those up when each branch 
 | `OriginRule` | Origin Write | ✅ added on `kflare.dev` 2026-10-15; dry runs and ten probe rules written and deleted (2026-10-18); written, updated and deleted by the e2e (run `2748f8`); enough on its own (2026-10-19, see below) |
 | `ManagedTransform` | Managed headers Write | ✅ added on `kflare.dev` to the dev and CI tokens on 2026-10-23, with the user's OK (not a Rulesets endpoint, so no dry run; an empty PATCH was refused on 2026-10-17 with Config Settings Write, which the OpenAPI spec lists for it); written, changed and reset by the e2e (run `3f5c86`, 23 of 27 with the dev token). Checked on its own before v0.2.0: the CI token, holding exactly deploy.md's permissions with Zone Read (read back 2026-10-26: 7 account, 10 zone; not Account Rulesets Read, which Cloudflare's documentation also lists for the PATCH), passed the whole live suite in GitHub Actions (run 40254222769, e2e run `5a099c`, 27 of 27) |
 | `IPList` | Account Rule Lists Write (account) | ✅ create, replace and delete verified 2026-10-13; enough on its own |
-| `CustomHostname` | SSL and Certificates Write (the OpenAPI spec's `x-api-token-group` for its create, edit and delete; Read covers its reads); Zone · SSL and Certificates · Edit in the dashboard | ❌ not checked live: the dev token's permissions and a zone with Cloudflare for SaaS are to confirm |
+| `CustomHostname` | SSL and Certificates Write (the OpenAPI spec's `x-api-token-group` for its create, edit and delete; Read covers its reads); Zone · SSL and Certificates · Edit in the dashboard | ✅ live 2026-12-07 (the CI token, with SSL and Certificates Write) |
 | `D1Database` | D1 Write (account) | ✅ create, read, list and delete verified 2026-10-15; enough on its own (2026-10-15, see below) |
 | `AccessGroup`, `AccessPolicy`, `AccessApplication` | Access: Organizations, Identity Providers, and Groups Write; Access: Apps and Policies Write (account) | ✅, but Access is not enabled |
 
@@ -1373,7 +1373,8 @@ afterwards):**
 
 #### Branch: `feat/custom-hostname`
 **Depends on:** the code generator's CRUD kinds and hooks
-**Status:** 🚧 Built and tested on envtest; nothing below was checked live
+**Status:** ✅ Built, tested on envtest, and checked live on 2026-12-07 up to `PendingValidation` (create, a certificate
+change, retain, adopt, delete). No live hostname has been taken to active
 
 A Cloudflare for SaaS custom hostname in a zone (`/zones/{zone_id}/custom_hostnames`, cloudflare-go v7's
 `custom_hostnames.CustomHostnameService`), with its domain-validated certificate. Built as a contribution from a fork,
@@ -1418,7 +1419,7 @@ live probe, but for what the owner checked on 2026-12-03 against Cloudflare's do
   method, renewals, drift of each `ssl` field, the origin and the certificate in two writes, observed, adoption by the
   filter in a later page, failures). Mutation check: see the pull request
 - [x] Live e2e spec, which skips without `CF_E2E_ZONE` and `CF_E2E_CUSTOM_HOSTNAME_DOMAIN`
-- [ ] Checked live, on a zone with Cloudflare for SaaS and a fallback origin, all to write down here: the permission
+- [ ] Still to check live, beyond the 2026-12-07 run, on a zone with Cloudflare for SaaS and a fallback origin, all to write down here: the permission
   (SSL and Certificates Write alone, and whether Read is needed for the reads); a new hostname's response
   (`status: pending`, `ssl.status` `initializing` then `pending_validation`, when `ssl.validation_records` appear);
   that `hostname.exact` filters the list; that Cloudflare stores hostnames in lowercase; that a PATCH without `ssl`
