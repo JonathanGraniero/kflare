@@ -19,6 +19,13 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
   excessive CPU use in IDNA and HTTP/2 trailer handling. `govulncheck` finds both reachable from the controller's
   client for the Cloudflare API.
 
+### The controller
+
+- **An API token stored with a trailing newline now works.** A token Secret made from a file, with
+  `kubectl create secret --from-file` or `echo ... | base64`, often ends in a newline, which no HTTP header may hold:
+  every call failed before it left the controller, with `invalid header field value for "Authorization"`, and the
+  `CloudflareAccount` retried forever. kflare now trims the whitespace around the token it reads.
+
 ## v0.6.3 (alpha)
 
 The thirteenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. A
