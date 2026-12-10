@@ -528,12 +528,15 @@ the origin: the generated update sends the origin alone, and the kind's hooks (`
 `spec.ssl` on their own and send the whole object, alone, only when it differs. The validation method is always
 compared; the bundle method, certificate authority and TLS settings only when the spec sets them, as Cloudflare fills
 in its own. The custom origin server and SNI are compared only when set too: removing one from the spec leaves
-Cloudflare's as it is. The SNI (`customOriginSNI`, Cloudflare's SNI rewrites, which need an entitlement) takes only
-`:request_host_header:`, the hostname or a subdomain of it, with a custom origin and a hostname that is no wildcard: the
-CRD refuses anything else, and an Origin Rule's SNI override takes precedence over it. The hostname is immutable, and
-its CRD takes it in lowercase only, as adoption compares it with the hostname Cloudflare lists. Adoption asks Cloudflare
-for the hostname alone (`hostname.exact`), as a SaaS zone may hold thousands, and checks what it is given. An observed
-CustomHostname records the statuses too, and names the `ssl` fields its certificate differs in.
+Cloudflare's as it is. A change of the origin sends the SNI the spec sets with it. The SNI (`customOriginSNI`,
+Cloudflare's SNI rewrites, which need an entitlement) needs a custom origin and a hostname that is no wildcard, which
+the CRD checks. It is `:request_host_header:` or a name: Cloudflare takes a subdomain of the zone, the custom origin's
+name, or the hostname or a subdomain of it. Cloudflare checks the name, as the CRD does not know the zone's, and
+kflare reports a refusal as `TerminalError`. An Origin Rule's SNI override takes precedence over it. The hostname is
+immutable, and its CRD takes it in lowercase only, as adoption compares it with the hostname Cloudflare lists.
+Adoption asks Cloudflare for the hostname alone (`hostname.exact`), as a SaaS zone may hold thousands, and checks what
+it is given. An observed CustomHostname records the statuses too, and names the `ssl` fields its certificate differs
+in.
 
 ### Rules
 

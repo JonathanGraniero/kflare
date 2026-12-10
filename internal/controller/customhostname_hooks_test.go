@@ -236,6 +236,18 @@ func (p pendingCustomHostnameAPI) Edit(ctx context.Context, id string, params cu
 	return res, nil
 }
 
+// editsCustomHostnameAPI is the fake, recording each Edit's params.
+type editsCustomHostnameAPI struct {
+	fakeCustomHostnameAPI
+	edits *[]custom_hostnames.CustomHostnameEditParams
+}
+
+func (e editsCustomHostnameAPI) Edit(ctx context.Context, id string, params custom_hostnames.CustomHostnameEditParams,
+	opts ...option.RequestOption) (*custom_hostnames.CustomHostnameEditResponse, error) {
+	*e.edits = append(*e.edits, params)
+	return e.fakeCustomHostnameAPI.Edit(ctx, id, params, opts...)
+}
+
 func (p pendingCustomHostnameAPI) List(ctx context.Context, params custom_hostnames.CustomHostnameListParams,
 	opts ...option.RequestOption) (*pagination.V4PagePaginationArray[custom_hostnames.CustomHostnameListResponse], error) {
 	*p.lists = append(*p.lists, params)
@@ -256,6 +268,7 @@ var _ = Describe("CustomHostname hooks", func() {
 	var (
 		store   *fakeCRUDStore[custom_hostnames.CustomHostnameGetResponse]
 		lists   []custom_hostnames.CustomHostnameListParams
+		edits   []custom_hostnames.CustomHostnameEditParams
 		pending bool
 		r       *CustomHostnameReconciler
 	)
@@ -324,11 +337,11 @@ var _ = Describe("CustomHostname hooks", func() {
 
 	BeforeEach(func() {
 		store = newFakeCRUDStore[custom_hostnames.CustomHostnameGetResponse](customHostnameListPageSize, "")
-		lists, pending = nil, true
+		lists, edits, pending = nil, nil, true
 		r = &CustomHostnameReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
 			NewCustomHostnameAPI: func(string) (CustomHostnameAPI, error) {
 				if !pending {
-					return fakeCustomHostnameAPI{store}, nil
+					return editsCustomHostnameAPI{fakeCustomHostnameAPI{store}, &edits}, nil
 				}
 				return pendingCustomHostnameAPI{fakeCustomHostnameAPI{store}, &lists}, nil
 			}}
@@ -871,6 +884,8 @@ var _ = Describe("CustomHostname hooks", func() {
 			Entry("the request's Host header", hostname, ":request_host_header:"),
 			Entry("the hostname", hostname, hostname),
 			Entry("a subdomain of the hostname", hostname, "origin."+hostname),
+			Entry("the custom origin's name", hostname, "origin.saas.example"),
+			Entry("another subdomain of the zone", hostname, "sni.saas.example"),
 		)
 
 		DescribeTable("refuses the values Cloudflare refuses",
@@ -886,10 +901,6 @@ var _ = Describe("CustomHostname hooks", func() {
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring(message))
 			},
-			Entry("another hostname", hostname, withSNI("sni.saas.example"),
-				"customOriginSNI must be :request_host_header:, the hostname, or a subdomain of the hostname"),
-			Entry("a name that only ends like the hostname", hostname, withSNI("x"+hostname),
-				"customOriginSNI must be :request_host_header:, the hostname, or a subdomain of the hostname"),
 			Entry("a wildcard hostname", "*.customer.example", withSNI(":request_host_header:"),
 				"customOriginSNI is not supported for a wildcard hostname"),
 			Entry("the fallback origin", hostname, func(obj *cloudflarev1alpha1.CustomHostname) {
@@ -918,6 +929,30 @@ var _ = Describe("CustomHostname hooks", func() {
 			Expect(store.writes).To(Equal(3))
 		})
 
+		It("sends it again with a change of the origin", func() {
+			createHostname(withSNI("origin.saas.example"))
+			expectReason("Synced")
+			update(func(obj *cloudflarev1alpha1.CustomHostname) { obj.Spec.CustomOriginServer = "origin2.saas.example" })
+			expectReason("Synced")
+			Expect(edits).To(HaveLen(1))
+			Expect(edits[0].CustomOriginServer.Value).To(Equal("origin2.saas.example"))
+			Expect(edits[0].CustomOriginSNI.Present).To(BeTrue())
+			Expect(edits[0].CustomOriginSNI.Value).To(Equal("origin.saas.example"))
+			Expect(edits[0].SSL.Present).To(BeFalse())
+			Expect(stored().CustomOriginServer).To(Equal("origin2.saas.example"))
+			Expect(stored().CustomOriginSNI).To(Equal("origin.saas.example"))
+		})
+
+		It("reports a name Cloudflare refuses", func() {
+			store.createErr = v7APIError(http.MethodPost, "zones/"+zoneID+"/custom_hostnames", http.StatusBadRequest,
+				1400, "custom_origin_sni is invalid")
+			createHostname(withSNI("sni.elsewhere.example"))
+			_, err := reconcileOnce()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ready().Reason).To(Equal("TerminalError"))
+			Expect(ready().Message).To(ContainSubstring("custom_origin_sni is invalid"))
+		})
+
 		It("leaves Cloudflare's alone when unset, and sends none", func() {
 			createHostname(func(obj *cloudflarev1alpha1.CustomHostname) {
 				obj.Spec.CustomOriginServer = "origin.saas.example"
@@ -928,6 +963,12 @@ var _ = Describe("CustomHostname hooks", func() {
 			change(func(o *custom_hostnames.CustomHostnameGetResponse) { o.CustomOriginSNI = ":request_host_header:" })
 			expectReason("Synced")
 			Expect(store.writes).To(Equal(1))
+
+			update(func(obj *cloudflarev1alpha1.CustomHostname) { obj.Spec.CustomOriginServer = "origin2.saas.example" })
+			expectReason("Synced")
+			Expect(edits).To(HaveLen(1))
+			Expect(edits[0].CustomOriginServer.Value).To(Equal("origin2.saas.example"))
+			Expect(edits[0].CustomOriginSNI.Present).To(BeFalse())
 		})
 
 		It("names it when observed, and writes nothing", func() {
