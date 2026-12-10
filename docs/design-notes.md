@@ -1381,12 +1381,18 @@ A Cloudflare for SaaS custom hostname in a zone (`/zones/{zone_id}/custom_hostna
 without Cloudflare credentials: every Cloudflare behavior below is from Cloudflare's docs and API description, not a
 live probe, but for what the owner checked on 2026-12-03 against Cloudflare's docs and a live custom hostname (below).
 
-- **The SNI, checked live by the owner (2026-12-03).** `custom_origin_sni` takes no arbitrary hostname: left out, the
-  SNI is the custom origin's name; `":request_host_header:"` sends the Host header; or the custom hostname itself or
-  a subdomain of it. SNI rewrites need an entitlement, and an Origin Rule's SNI override takes precedence. The spec's
-  `customOriginSNI` is in the extras with CEL rules for those values; the CRD also refuses it with a wildcard hostname
-  and without `customOriginServer`, from Cloudflare's docs ("not supported for wildcard custom hostnames") and API
-  description ("not configurable with default/fallback origin server"), not checked live. The live hostname reported
+- **The SNI, checked live by the owner (2026-12-03, 2026-12-10).** Left out, the SNI is the custom origin's name;
+  `":request_host_header:"` sends the Host header; or a name. The API description takes "a valid subdomain of the zone
+  or custom origin server name", the SaaS guide the custom hostname or a subdomain of it, and Cloudflare stored a
+  custom hostname's custom origin's name, a subdomain of the SaaS zone and not of the hostname (seen 2026-12-10).
+  The first CRD took only the guide's names, and refused that one, so it no longer checks the name: which subdomains
+  are the zone's, only Cloudflare knows, and kflare reports its refusal as `TerminalError`. SNI rewrites need an
+  entitlement, and an Origin Rule's SNI override takes precedence. The spec's `customOriginSNI` is in the extras;
+  the CRD refuses it with a wildcard hostname and without `customOriginServer`, from Cloudflare's docs ("not
+  supported for wildcard custom hostnames") and API description ("not configurable with default/fallback origin
+  server"), not checked live. A change of the origin sends the SNI the spec sets with it. Only without one does kflare
+  rely on a PATCH without `custom_origin_sni` keeping Cloudflare's: its docs do not say, but its Terraform provider
+  sends a custom hostname's changed fields alone. The live hostname reported
   `"custom_origin_sni": ":request_host_header:"`, `status: pending`, `ssl.status: pending_validation`,
   `ownership_verification` (`type: txt`, `name: _cf-custom-hostname.<host>`, a UUID `value`),
   `ownership_verification_http` (`http_url`, `http_body`), `verification_errors` (strings) and
@@ -1423,7 +1429,8 @@ live probe, but for what the owner checked on 2026-12-03 against Cloudflare's do
   (SSL and Certificates Write alone, and whether Read is needed for the reads); a new hostname's response
   (`status: pending`, `ssl.status` `initializing` then `pending_validation`, when `ssl.validation_records` appear);
   that `hostname.exact` filters the list; that Cloudflare stores hostnames in lowercase; that a PATCH without `ssl`
-  leaves the certificate and its validation alone, and that one with `ssl` restarts validation; what a PATCH of
+  leaves the certificate and its validation alone, and that one with `ssl` restarts validation; that a PATCH of
+  `custom_origin_server` alone leaves `custom_origin_sni` alone; a refused `custom_origin_sni`'s code; what a PATCH of
   `custom_origin_server` to `""` does (kflare never sends it); the codes of refusals (no SaaS, quota, an origin
   without a proxied record, SNI without its entitlement or without a custom origin, a duplicate hostname);
   `ssl.settings` and `bundle_method` on a non-Enterprise zone; DELETE's answer and a GET after it (404, or a `deleted`

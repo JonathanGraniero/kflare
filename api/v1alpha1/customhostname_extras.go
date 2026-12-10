@@ -11,22 +11,24 @@ package v1alpha1
 const CustomHostnameSNIHostHeader = ":request_host_header:"
 
 // CustomHostnameSpecExtras holds what a CustomHostname's spec asks for that
-// an entry cannot say: the custom origin's server name, whose values depend on
-// the hostname, and what cloudflare-go v7 nests in the custom hostname's ssl
-// object. The kind's hooks send and compare them, the ssl object on its own,
-// so that a change of the origin never restarts the certificate's validation.
-// +kubebuilder:validation:XValidation:rule="!has(self.customOriginSNI) || self.customOriginSNI == ':request_host_header:' || self.customOriginSNI == self.hostname || self.customOriginSNI.endsWith('.' + self.hostname)",message="customOriginSNI must be :request_host_header:, the hostname, or a subdomain of the hostname"
+// an entry cannot say: the custom origin's server name, with rules between it,
+// the hostname and the custom origin, and what cloudflare-go v7 nests in the
+// custom hostname's ssl object. The kind's hooks send and compare them, the ssl
+// object on its own, so that a change of the origin never restarts the
+// certificate's validation.
 // +kubebuilder:validation:XValidation:rule="!has(self.customOriginSNI) || !self.hostname.startsWith('*.')",message="customOriginSNI is not supported for a wildcard hostname"
 // +kubebuilder:validation:XValidation:rule="!has(self.customOriginSNI) || has(self.customOriginServer)",message="customOriginSNI needs customOriginServer: Cloudflare does not rewrite the server name sent to the fallback origin"
 type CustomHostnameSpecExtras struct {
 	// CustomOriginSNI rewrites the server name (SNI) Cloudflare sends to the
 	// custom origin in the TLS handshake, which is otherwise the custom
 	// origin's name: ":request_host_header:" sends the request's Host header,
-	// and the hostname, or a subdomain of it, sends that name. It needs
-	// customOriginServer, and is not supported for a wildcard hostname. SNI
-	// rewrites need an entitlement Cloudflare's account team grants (its
-	// docs; how Cloudflare refuses the field without it is not verified
-	// live). An Origin Rule's SNI override
+	// and a name sends that name, which Cloudflare takes when it is a
+	// subdomain of the zone, the custom origin's name, or the hostname or a
+	// subdomain of it. Cloudflare checks the name, and kflare reports a
+	// refusal (TerminalError). It needs customOriginServer, and is not
+	// supported for a wildcard hostname. SNI rewrites need an entitlement
+	// Cloudflare's account team grants (its docs; how Cloudflare refuses the
+	// field without it is not verified live). An Origin Rule's SNI override
 	// takes precedence over it. When unset, kflare leaves Cloudflare's value
 	// alone.
 	// +kubebuilder:validation:MinLength=1

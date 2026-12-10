@@ -491,8 +491,8 @@ kinds:
         A map of strings, which kflare-gen cannot map yet; per-hostname metadata is for Enterprise zones only.
       custom_origin_sni: >-
         In the extras, as customOriginSNI, with CEL rules between it, the hostname and the custom origin, which an
-        entry cannot say: it takes only ":request_host_header:", the hostname or a subdomain of it (Cloudflare's docs,
-        and a live custom hostname read on 2026-12-03). The hooks send and compare it.
+        entry cannot say: none with a wildcard hostname or without a custom origin (Cloudflare's docs). Which names it
+        takes depends on the zone, so Cloudflare checks them. The hooks send and compare it.
       ssl: In the extras, as ssl; customHostnameNewBody sends it, and the hooks' synced compares and changes it.
       created_at: A time, which kflare-gen cannot map yet.
       status: Recorded by the hooks as hostnameStatus, next to the certificate's sslStatus.
