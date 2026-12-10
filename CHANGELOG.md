@@ -12,12 +12,37 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+## v0.6.3 (alpha)
+
+The thirteenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. A
+`CustomHostname`'s `customOriginSNI` now takes the names Cloudflare takes. **Manifests and Helm values written for
+v0.6.2 apply unchanged**: read [Upgrading from v0.6.2](#upgrading-from-v062).
+
+```sh
+helm upgrade kflare oci://ghcr.io/jonathangraniero/charts/kflare --version 0.6.3 -n kflare-system \
+  --values kflare-values.yaml
+```
+
+Use the namespace you installed into. The image is `ghcr.io/jonathangraniero/kflare:0.6.3`, for `linux/amd64` and
+`linux/arm64`. The deploy guide's [Verifying a release](docs/deploy.md#verifying-a-release) checks both signatures
+before you install. To install kflare for the first time, follow the
+[README's quickstart](README.md#quickstart-expose-a-service-through-a-cloudflare-tunnel).
+
+### Upgrading from v0.6.2
+
+- **No manifest or values changes.** The upgrade drops one rule from the `CustomHostname` CRD, so it takes every
+  manifest v0.6.2 took. The controller's permissions are the same
+
 ### Fixes
 
 - **A `CustomHostname`'s `customOriginSNI` takes any name Cloudflare takes.** The CRD took only
   `:request_host_header:`, the hostname or a subdomain of it, and refused a subdomain of the zone such as the custom
   origin's name, which Cloudflare's API takes. It now leaves the name to Cloudflare, and reports a refusal as
   `TerminalError` ([#229](https://github.com/JonathanGraniero/kflare/pull/229)).
+
+### Known limitations
+
+v0.6.0's, unchanged. [ARCHITECTURE.md](ARCHITECTURE.md#known-limitations) explains each.
 
 ## v0.6.2 (alpha)
 
