@@ -17,7 +17,7 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 - **A `CustomHostname`'s `customOriginSNI` takes any name Cloudflare takes.** The CRD took only
   `:request_host_header:`, the hostname or a subdomain of it, and refused a subdomain of the zone such as the custom
   origin's name, which Cloudflare's API takes. It now leaves the name to Cloudflare, and reports a refusal as
-  `TerminalError`.
+  `TerminalError` ([#229](https://github.com/JonathanGraniero/kflare/pull/229)).
 
 ## v0.6.2 (alpha)
 
