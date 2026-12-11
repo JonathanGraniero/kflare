@@ -1,0 +1,21 @@
+# kflare's own requests, from its ServiceAccount in shared-zone.yaml's matchConditions: the policy skips them, so
+# kflare writes claim labels, and removes its finalizer from any resource being deleted.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: kflare-shared-zone-kflare
+policies: [../../shared-zone.yaml]
+resources: [resources.yaml]
+userinfo: serviceaccount.yaml
+results:
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: DNSRecord
+    resources: [claimed-record]
+    result: skip
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: DNSRecord
+    resources: [claimed-record]
+    operation: UPDATE
+    result: skip

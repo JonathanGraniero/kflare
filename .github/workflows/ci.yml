@@ -66,6 +66,11 @@ jobs:
       - name: Test the chart's alerts
         run: make test-alerts
 
+      # The Kyverno CLI, from its image, on the policy for a zone shared between
+      # clusters (config/kyverno), with kflare's CRDs.
+      - name: Test the Kyverno policy
+        run: make test-kyverno
+
       - name: Check generated and formatted files are committed
         run: git diff --exit-code
 

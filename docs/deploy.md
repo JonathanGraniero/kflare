@@ -987,7 +987,9 @@ they are. Each installation orders only its own rules in a phase, as installatio
 the rule kinds alone: `WAFCustomRule`, `RateLimitRule`, `ManagedRuleset`, `TransformRule`, `RedirectRule`, `CacheRule`,
 `ConfigurationRule` and `OriginRule`. The other kinds find their objects by ID or name, and never take over one they did
 not create without `kflare.dev/adoption-policy`. A settings kind such as `ManagedTransform` configures the whole zone,
-so keep it in one cluster.
+so keep it in one cluster. An `instanceID` keeps the installations from taking each other's rules by mistake; to keep
+one of them, such as dev's, out of the other's part of the zone, see
+[One zone for several environments](#one-zone-for-several-environments).
 
 Without an `instanceID`, refs are the ones earlier releases wrote. Setting or changing it on an installation that has
 written rules changes all of its refs:
@@ -1031,6 +1033,9 @@ them again: the zone then goes without those rules for a moment.
 - **A Zone is its namespace's alone until it says otherwise.** A `DNSRecord` or a `WorkerRoute` in another namespace
   can use it only for the hostnames its `spec.allowedReferences` allows that namespace. See
   [Sharing a Zone with other namespaces](#sharing-a-zone-with-other-namespaces).
+- **A token reaches the whole of each zone it is for.** Installations in two clusters that share a zone, such as dev
+  and prod, can each change anything the other has in it. See
+  [One zone for several environments](#one-zone-for-several-environments).
 - **Aggregated roles.** With `rbac.aggregateToDefaultRoles` (default), the built-in `view` role can read all
   kflare kinds, and `edit`/`admin` can manage the namespaced ones. `CloudflareAccount` is never added to
   `edit`: an account can point the controller at a token Secret in any namespace where it may use Secrets, so only
@@ -1162,6 +1167,96 @@ spec:
   own namespace, so a platform team's `Tunnel` cannot serve other namespaces' hostnames yet. With several
   installations, the installation that manages the record must also watch the Zone's namespace
   ([Scoping an installation](#scoping-an-installation)); otherwise the record reports `NotWatched`.
+
+### One zone for several environments
+
+Many companies keep dev and prod hostnames in one zone, such as `dev.example.com` in `example.com`, with kflare in
+each environment's cluster. Cloudflare scopes a token's DNS, rules and settings permissions to a whole zone, never to
+part of one ([API token permissions](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)), so
+the dev installation's token can change anything prod has in the zone. **Only a separate zone is a boundary**: a
+subdomain delegated as a zone of its own, which Cloudflare offers on Enterprise plans
+([Subdomain setup](https://developers.cloudflare.com/dns/zone-setups/subdomain-setup/setup/)), or another domain,
+ideally in another Cloudflare account.
+
+Until then, [`config/kyverno/shared-zone.yaml`](../config/kyverno/shared-zone.yaml), a policy for Kyverno 1.19 or
+newer, keeps a cluster's own manifests to its part of the zone. Take it and [`rbac.yaml`](../config/kyverno/rbac.yaml)
+from the release you run (the first release after 0.6.3 has them), and again when you upgrade: the policy names that
+release's kinds, so a newer kind would go unchecked, and one the cluster lacks makes every Zone for a shared zone fail
+the check. Set the cluster's values in its `matchConditions` and first variables:
+
+```yaml
+  matchConditions:
+    # kflare's ServiceAccount: system:serviceaccount:<release namespace>:<release name>
+    - name: not-kflare
+      expression: request.userInfo.username != 'system:serviceaccount:kflare:kflare'
+  variables:
+    # The records and routes this cluster may have
+    - name: hostnames
+      expression: "['dev.example.com', '*.dev.example.com']"
+    # The zones it has to itself
+    - name: ownedZones
+      expression: "['example.dev']"
+    # The zones it shares, which it may only observe as a whole
+    - name: sharedZones
+      expression: "['example.com']"
+```
+
+```sh
+version=<version>
+for f in rbac.yaml shared-zone.yaml; do
+  curl -fsSLO "https://raw.githubusercontent.com/JonathanGraniero/kflare/v$version/config/kyverno/$f"
+done
+# edit shared-zone.yaml's values, then:
+kubectl apply -f rbac.yaml -f shared-zone.yaml
+```
+
+It checks every request to create or update a kflare resource, but kflare's own, and refuses:
+
+- **A record or route outside the cluster's hostnames.** A `DNSRecord`'s name and a `WorkerRoute`'s hostname must be
+  ones `hostnames` covers, matched as a Zone's `spec.allowedReferences` matches them
+  ([Sharing a Zone with other namespaces](#sharing-a-zone-with-other-namespaces)). That refuses a relative name such
+  as `api` or `@`, which Cloudflare expands within the zone, and a record at one of prod's names, which kflare would
+  otherwise add to prod's record set there ([Adoption](../ARCHITECTURE.md#adoption-and-ownership)).
+- **What changes a shared zone as a whole, unless it is observed.** A rule kind, `ManagedTransform` or `CustomHostname`
+  whose Zone is for a zone in `sharedZones` needs `kflare.dev/management-policy: observe`
+  ([Observing without writing](#observing-without-writing)). One whose Zone does not exist is refused, since the policy
+  cannot tell which zone it is for: create the Zone first, or let your GitOps tool retry.
+- **A Zone the cluster may not have.** Zones for `ownedZones` and `sharedZones` only, and one for a shared zone
+  observed, without `kflare.dev/deletion-policy: delete`. An observed Zone serves the cluster's records and routes
+  once it is `InSync`, so give it the zone's type and plan. A Zone for a shared zone is also refused while a resource
+  in its namespace that is not observed names it: otherwise a Zone deleted and created again for the shared zone
+  would put that resource's rule there.
+- **A claim label that anyone but kflare adds or changes.** `kflare.dev/record-id` and the other claim labels name a
+  resource's Cloudflare object, and a resource whose status records none deletes the object its label names when no
+  other resource claims it ([#232](https://github.com/JonathanGraniero/kflare/issues/232)), as nothing in the dev
+  cluster claims prod's objects. A person may keep a claim label or remove it. A tool that restores resources with
+  their labels, such as Velero, needs its own condition in `matchConditions`.
+
+kflare's own requests skip the policy, so kflare keeps reconciling and removing its finalizers whatever the policy
+would say of a resource. A resource that existed before the policy and breaks it is still reconciled, but a person's
+changes to it are refused until it complies. Deleting a resource is never checked.
+
+`rbac.yaml` lets Kyverno's admission controller get and list kflare's resources, which the policy reads to find a
+resource's Zone and what names a Zone: its label, `rbac.kyverno.io/aggregate-to-admission-controller`, adds the rules
+to Kyverno's ClusterRole. Without it, Kyverno refuses every rule and every Zone for a shared zone with
+`permission denied`.
+
+What the policy does not cover:
+
+- **Anything that does not go through the cluster's API server.** The token can still change anything in the zone: a
+  leaked token, Terraform or `curl` goes around the policy, and so does a kflare bug after admission. So does anyone
+  who can read the token Secret, change the policy or stop Kyverno.
+- **Kyverno while it is stopped.** Kyverno removes its webhooks when its admission controller is scaled to 0 or
+  deleted, and checks nothing until it is back. While its pods are unreachable for another reason, the policy's
+  `failurePolicy: Fail` refuses people's changes to kflare resources, and kflare's own go through. Run Kyverno's
+  admission controller with several replicas.
+- **The account's objects.** Workers, KV namespaces, R2 buckets, D1 databases, tunnels and IP lists belong to the
+  account, not to a zone, so two installations with tokens for one account reach each other's. The policy covers
+  only their claim labels: give each environment an account of its own.
+
+Without Kyverno, a `ValidatingAdmissionPolicy` can do the checks that read no other resource: the hostnames, the claim
+labels, and a Zone's own name and annotations. Finding a resource's Zone, and what names a Zone, needs Kyverno's
+`resource.Get` and `resource.List`.
 
 ## Verifying a release
 
