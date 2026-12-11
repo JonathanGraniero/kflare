@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -161,5 +162,6 @@ func accountToken(
 		}
 	}
 
-	return string(token), nil
+	// A Secret made from a file often ends in a newline, which no HTTP header may hold.
+	return strings.TrimSpace(string(token)), nil
 }
