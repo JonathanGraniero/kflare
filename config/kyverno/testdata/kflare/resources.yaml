@@ -1,0 +1,5 @@
+# A resource kflare has claimed an object for.
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: claimed-record, namespace: web, labels: {kflare.dev/record-id: 372e67954025e0ba6aaa6d586b9e0b59}}
+spec: {zoneRef: {name: example-com}, name: api.dev.example.com, type: A, content: 192.0.2.1}

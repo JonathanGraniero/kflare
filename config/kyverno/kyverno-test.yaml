@@ -1,0 +1,98 @@
+# The tests of shared-zone.yaml, run by `make test-kyverno` (the Kyverno CLI's `kyverno test config/kyverno`):
+# requests from a user other than kflare (testdata/resources.yaml), against what testdata/cluster.yaml says the
+# cluster holds. testdata/kflare/kyverno-test.yaml sends kflare's own. The CLI sends a request as a CREATE unless a
+# result says otherwise, and an UPDATE with the same object before and after, so a claim label changed by an update
+# is checked on a cluster only (docs/design-notes.md, One zone for several environments).
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: kflare-shared-zone
+policies: [shared-zone.yaml]
+resources: [testdata/resources.yaml]
+clusterResources: [testdata/cluster.yaml]
+userinfo: testdata/developer.yaml
+results:
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: DNSRecord
+    resources: [dev-record, dev-apex, dev-record-fqdn, dev-wildcard-record, dev-record-shared-zone]
+    result: pass
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: DNSRecord
+    resources: [prod-record, prod-round-robin, relative-record, apex-record, lookalike-record, dot-record,
+      zone-wildcard-record, claimed-record]
+    result: fail
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: WorkerRoute
+    resources: [dev-route, dev-wildcard-route, dev-route-scheme]
+    result: pass
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: WorkerRoute
+    resources: [prod-route, lookalike-route, prod-route-path-scheme]
+    result: fail
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: WAFCustomRule
+    resources: [shared-observed-rule]
+    result: pass
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: WAFCustomRule
+    resources: [shared-managed-rule]
+    result: fail
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: ManagedTransform
+    resources: [shared-managed-transform]
+    result: fail
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: CustomHostname
+    resources: [shared-custom-hostname]
+    result: fail
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: CacheRule
+    resources: [owned-managed-rule]
+    result: pass
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: RedirectRule
+    resources: [missing-zone-rule]
+    result: fail
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: Zone
+    resources: [owned-zone, shared-observed-zone, watched]
+    result: pass
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: Zone
+    resources: [shared-managed-zone, shared-observed-zone-delete, other-zone, gone]
+    result: fail
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: KVNamespace
+    resources: [unclaimed-kv]
+    result: pass
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: KVNamespace
+    resources: [claimed-kv]
+    result: fail
+  # An update that keeps the claim labels kflare wrote, as one to a resource's spec does.
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: DNSRecord
+    resources: [claimed-record, dev-record]
+    operation: UPDATE
+    result: pass
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: KVNamespace
+    resources: [claimed-kv]
+    operation: UPDATE
+    result: pass

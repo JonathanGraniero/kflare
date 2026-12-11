@@ -1,0 +1,201 @@
+# The requests kyverno-test.yaml sends the policy, named for what they test. testdata/cluster.yaml holds what the
+# cluster has when they arrive; shared-zone.yaml's values: hostnames dev.example.com and *.dev.example.com, the owned
+# zone example.dev, the shared zone example.com.
+
+# DNSRecords: a name under the cluster's hostnames is allowed, any other refused.
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: dev-record, namespace: web}
+spec: {zoneRef: {name: example-com}, name: api.dev.example.com, type: A, content: 192.0.2.1}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: dev-apex, namespace: web}
+spec: {zoneRef: {name: example-com}, name: dev.example.com, type: A, content: 192.0.2.1}
+---
+# Matched as written: upper case and a trailing dot are the same name.
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: dev-record-fqdn, namespace: web}
+spec: {zoneRef: {name: example-com}, name: API.Dev.Example.com., type: A, content: 192.0.2.1}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: dev-wildcard-record, namespace: web}
+spec: {zoneRef: {name: example-com}, name: "*.dev.example.com", type: A, content: 192.0.2.1}
+---
+# A Zone in another namespace changes nothing: the name decides.
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: dev-record-shared-zone, namespace: team-a}
+spec:
+  zoneRef: {name: example-com, namespace: web}
+  name: team-a.dev.example.com
+  type: CNAME
+  content: web.example.net
+---
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: prod-record, namespace: web}
+spec: {zoneRef: {name: example-com}, name: www.example.com, type: CNAME, content: dev.example.net}
+---
+# Cloudflare would add it to prod's record set at api.example.com, next to prod's addresses.
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: prod-round-robin, namespace: web}
+spec: {zoneRef: {name: example-com}, name: api.example.com, type: A, content: 10.0.0.5}
+---
+# Cloudflare would expand these within the zone: api.example.com and example.com.
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: relative-record, namespace: web}
+spec: {zoneRef: {name: example-com}, name: api, type: A, content: 192.0.2.1}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: apex-record, namespace: web}
+spec: {zoneRef: {name: example-com}, name: "@", type: A, content: 192.0.2.1}
+---
+# Ends with dev.example.com, but is not below it.
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: lookalike-record, namespace: web}
+spec: {zoneRef: {name: example-com}, name: notdev.example.com, type: A, content: 192.0.2.1}
+---
+# No name: what a wildcard entry's rest is with its dot.
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: dot-record, namespace: web}
+spec: {zoneRef: {name: example-com}, name: .dev.example.com, type: A, content: 192.0.2.1}
+---
+# Covers prod's names too.
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: zone-wildcard-record, namespace: web}
+spec: {zoneRef: {name: example-com}, name: "*.example.com", type: A, content: 192.0.2.1}
+---
+# WorkerRoutes: the hostname is what the pattern has before its path, without a scheme.
+apiVersion: kflare.dev/v1alpha1
+kind: WorkerRoute
+metadata: {name: dev-route, namespace: web}
+spec: {zoneRef: {name: example-com}, pattern: api.dev.example.com/*, workerScriptRef: {name: api}}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: WorkerRoute
+metadata: {name: dev-wildcard-route, namespace: web}
+spec: {zoneRef: {name: example-com}, pattern: "*.dev.example.com/*", workerScriptRef: {name: api}}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: WorkerRoute
+metadata: {name: dev-route-scheme, namespace: web}
+spec: {zoneRef: {name: example-com}, pattern: "https://api.dev.example.com/v1/*", workerScriptRef: {name: api}}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: WorkerRoute
+metadata: {name: prod-route, namespace: web}
+spec: {zoneRef: {name: example-com}, pattern: example.com/*, workerScriptRef: {name: api}}
+---
+# Also matches notdev.example.com, so it needs *.example.com.
+apiVersion: kflare.dev/v1alpha1
+kind: WorkerRoute
+metadata: {name: lookalike-route, namespace: web}
+spec: {zoneRef: {name: example-com}, pattern: "*dev.example.com/*", workerScriptRef: {name: api}}
+---
+# The "://" is in the path: the hostname is prod's.
+apiVersion: kflare.dev/v1alpha1
+kind: WorkerRoute
+metadata: {name: prod-route-path-scheme, namespace: web}
+spec: {zoneRef: {name: example-com}, pattern: "example.com/go/https://api.dev.example.com", workerScriptRef: {name: a}}
+---
+# Zone-wide kinds on the shared zone: observed only.
+apiVersion: kflare.dev/v1alpha1
+kind: WAFCustomRule
+metadata:
+  name: shared-observed-rule
+  namespace: web
+  annotations: {kflare.dev/management-policy: observe, kflare.dev/rule-id: 2c0fc9fa937b11eaa1b71b2eb9fb5ac5}
+spec: {zoneRef: {name: example-com}, expression: http.request.uri.path eq "/admin", action: block}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: WAFCustomRule
+metadata: {name: shared-managed-rule, namespace: web}
+spec: {zoneRef: {name: example-com}, expression: http.request.uri.path eq "/admin", action: block}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: ManagedTransform
+metadata: {name: shared-managed-transform, namespace: web}
+spec: {zoneRef: {name: example-com}}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: CustomHostname
+metadata: {name: shared-custom-hostname, namespace: web}
+spec: {zoneRef: {name: example-com}, hostname: shop.customer.example}
+---
+# On the zone the cluster owns, anything goes.
+apiVersion: kflare.dev/v1alpha1
+kind: CacheRule
+metadata: {name: owned-managed-rule, namespace: web}
+spec: {zoneRef: {name: example-dev}, expression: http.request.uri.path wildcard "/static/*"}
+---
+# A rule whose Zone does not exist: no Zone, no check, so it is refused.
+apiVersion: kflare.dev/v1alpha1
+kind: RedirectRule
+metadata: {name: missing-zone-rule, namespace: web}
+spec: {zoneRef: {name: example-org}}
+---
+# Zones: for an owned zone any; for a shared zone observed, without the delete policy; for no other zone.
+apiVersion: kflare.dev/v1alpha1
+kind: Zone
+metadata: {name: owned-zone, namespace: zones, annotations: {kflare.dev/deletion-policy: delete}}
+spec: {accountRef: {name: dev}, name: example.dev}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: Zone
+metadata: {name: shared-observed-zone, namespace: zones, annotations: {kflare.dev/management-policy: observe}}
+spec: {accountRef: {name: dev}, name: Example.com}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: Zone
+metadata: {name: shared-managed-zone, namespace: zones}
+spec: {accountRef: {name: dev}, name: example.com}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: Zone
+metadata:
+  name: shared-observed-zone-delete
+  namespace: zones
+  annotations: {kflare.dev/management-policy: observe, kflare.dev/deletion-policy: delete}
+spec: {accountRef: {name: dev}, name: example.com}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: Zone
+metadata: {name: other-zone, namespace: zones}
+spec: {accountRef: {name: dev}, name: example.org}
+---
+# The rule in its namespace that names it is observed (cluster.yaml).
+apiVersion: kflare.dev/v1alpha1
+kind: Zone
+metadata: {name: watched, namespace: observed, annotations: {kflare.dev/management-policy: observe}}
+spec: {accountRef: {name: dev}, name: example.com}
+---
+# A managed rule in its namespace already names it (cluster.yaml).
+apiVersion: kflare.dev/v1alpha1
+kind: Zone
+metadata: {name: gone, namespace: legacy, annotations: {kflare.dev/management-policy: observe}}
+spec: {accountRef: {name: dev}, name: example.com}
+---
+# Claim labels: set by anyone but kflare, refused; kept as they were on an update, allowed (results' operation).
+apiVersion: kflare.dev/v1alpha1
+kind: DNSRecord
+metadata: {name: claimed-record, namespace: web, labels: {kflare.dev/record-id: 372e67954025e0ba6aaa6d586b9e0b59}}
+spec: {zoneRef: {name: example-com}, name: api.dev.example.com, type: A, content: 192.0.2.1}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: KVNamespace
+metadata: {name: claimed-kv, namespace: web, labels: {kflare.dev/kv-namespace-id: 0f2ac74b498b48028cb68387c421e279}}
+spec: {accountRef: {name: dev}, title: sessions}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: KVNamespace
+metadata: {name: unclaimed-kv, namespace: web, labels: {app.kubernetes.io/name: sessions}}
+spec: {accountRef: {name: dev}, title: sessions}

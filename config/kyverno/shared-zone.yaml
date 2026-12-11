@@ -1,0 +1,146 @@
+# A Kyverno policy for a cluster whose kflare installation shares Cloudflare zones with installations in other
+# clusters, such as a dev cluster that keeps dev.example.com in prod's example.com. Cloudflare scopes a token's DNS,
+# rule and settings permissions to a whole zone, so the dev installation's token can change anything prod has there.
+# This policy keeps the dev cluster's own manifests to its part of the zone. docs/deploy.md, "One zone for several
+# environments", explains it and what it leaves out; kyverno-test.yaml holds its tests.
+#
+# It needs Kyverno 1.19 or newer, and rbac.yaml next to it. Apply one copy per cluster, with the values under "This
+# cluster" set, here and in matchConditions. Take it from the kflare release the cluster runs, and again with each
+# upgrade: its lists name that release's kinds, so a newer kind would go unchecked, and a kind the cluster lacks makes
+# every Zone for a shared zone fail the check. It refuses:
+#   - a DNSRecord or WorkerRoute for a hostname that hostnames does not cover, matched as a Zone's
+#     spec.allowedReferences matches it
+#   - a rule kind, a settings kind or a CustomHostname whose Zone is for a zone in sharedZones, unless it is observed,
+#     or whose Zone does not exist
+#   - a Zone for a zone in neither ownedZones nor sharedZones, and one for a zone in sharedZones that is not observed,
+#     that has the delete deletion policy, or that a resource in its namespace that is not observed already names
+#   - a claim label, which names the Cloudflare object of a resource, set or changed by anyone but kflare
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: kflare-shared-zone
+spec:
+  validationActions: [Deny]
+  # A request the policy cannot evaluate, such as one whose Zone Kyverno may not read, is refused.
+  failurePolicy: Fail
+  # Admission only: the claim labels' rule needs the user who sent the request, which a background scan has not.
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [kflare.dev]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: ["*"]
+  matchConditions:
+    # This cluster: kflare's ServiceAccount, system:serviceaccount:<release namespace>:<release name>. kflare writes
+    # the claim labels, and removes its finalizer from a resource being deleted, whatever the resource holds.
+    - name: not-kflare
+      expression: request.userInfo.username != 'system:serviceaccount:kflare:kflare'
+  variables:
+    # This cluster: the hostnames it may have DNS records and Worker routes for, in lower case. An entry covers itself
+    # alone, and one that starts with "*." every name below the rest, but not the rest itself, so list both.
+    - name: hostnames
+      expression: "['dev.example.com', '*.dev.example.com']"
+    # This cluster: the zones it has to itself, in lower case, which it may manage as a whole. Their hostnames go in
+    # hostnames too.
+    - name: ownedZones
+      expression: "['example.dev']"
+    # This cluster: the zones it shares with other clusters, in lower case, whose Zones it may only observe.
+    - name: sharedZones
+      expression: "['example.com']"
+
+    # kflare's kinds whose reach in a zone is a hostname, and those whose resources change a zone as a whole: the rule
+    # kinds, the settings kinds and CustomHostname, by their zoneRef.
+    - name: hostnameKinds
+      expression: "['dnsrecords', 'workerroutes']"
+    - name: zoneWideKinds
+      expression: >-
+        ['cacherules', 'configurationrules', 'customhostnames', 'managedrulesets', 'managedtransforms',
+        'originrules', 'ratelimitrules', 'redirectrules', 'transformrules', 'wafcustomrules']
+    # The labels by which a resource names its Cloudflare object. kflare writes them, and acts on the object a label
+    # names: one that names another resource's object would have kflare change or delete that object.
+    - name: claimLabels
+      expression: >-
+        ['kflare.dev/custom-hostname-id', 'kflare.dev/d1-database-id', 'kflare.dev/ip-list-id',
+        'kflare.dev/kv-namespace-id', 'kflare.dev/r2-bucket-name', 'kflare.dev/record-id', 'kflare.dev/route-id',
+        'kflare.dev/tunnel-configuration-id', 'kflare.dev/tunnel-id', 'kflare.dev/worker-name', 'kflare.dev/zone-id']
+
+    - name: resource
+      expression: request.resource.resource
+    - name: observed
+      expression: object.metadata.?annotations[?'kflare.dev/management-policy'].orValue('') == 'observe'
+    # A DNSRecord's name, or what a WorkerRoute's pattern has before its path, without a scheme: the hostname kflare
+    # checks against a Zone's spec.allowedReferences. Names ignore case and a trailing dot.
+    - name: rawHostname
+      expression: >-
+        (variables.resource == 'dnsrecords' ? object.spec.name
+        : variables.resource == 'workerroutes'
+          ? (object.spec.pattern.indexOf('://') >= 0
+            && !object.spec.pattern.substring(0, object.spec.pattern.indexOf('://')).contains('/')
+            ? object.spec.pattern.substring(object.spec.pattern.indexOf('://') + 3)
+            : object.spec.pattern).split('/')[0]
+        : '').trim().lowerAscii()
+    - name: hostname
+      expression: >-
+        variables.rawHostname.endsWith('.')
+        ? variables.rawHostname.substring(0, variables.rawHostname.size() - 1) : variables.rawHostname
+    # The Zone a zone-wide resource names, in its own namespace, or null. Read only by the rules of those kinds.
+    - name: zone
+      expression: >-
+        dyn(resource.Get('kflare.dev/v1alpha1', 'zones', object.metadata.namespace, object.spec.zoneRef.name))
+    - name: zoneName
+      expression: "variables.resource == 'zones' ? object.spec.name.lowerAscii() : ''"
+    - name: labels
+      expression: object.metadata.?labels.orValue({})
+    - name: oldLabels
+      expression: "request.operation == 'UPDATE' ? oldObject.metadata.?labels.orValue({}) : {}"
+
+  validations:
+    - expression: >-
+        !(variables.resource in variables.hostnameKinds)
+        || variables.hostnames.exists(h, h.startsWith('*.')
+          ? variables.hostname.size() > h.size() - 1 && variables.hostname.endsWith(h.substring(1))
+          : variables.hostname == h)
+      messageExpression: >-
+        'this cluster has DNS records and Worker routes only for ' + variables.hostnames.join(', ')
+        + ', which do not cover "' + variables.hostname + '"'
+    - expression: "!(variables.resource in variables.zoneWideKinds) || variables.zone != null"
+      messageExpression: >-
+        'Zone "' + object.spec.zoneRef.name + '" does not exist: this cluster checks a resource that changes a zone
+        as a whole against its Zone, so create the Zone first'
+    - expression: >-
+        !(variables.resource in variables.zoneWideKinds) || variables.zone == null || variables.observed
+        || !(variables.zone.spec.name.lowerAscii() in variables.sharedZones)
+      messageExpression: >-
+        'Zone "' + object.spec.zoneRef.name + '" is for ' + variables.zone.spec.name + ', which this cluster
+        shares: it may only observe what changes that zone as a whole (kflare.dev/management-policy: observe)'
+    - expression: >-
+        variables.resource != 'zones' || variables.zoneName in variables.ownedZones
+        || variables.zoneName in variables.sharedZones
+      messageExpression: >-
+        'this cluster has Zones only for ' + (variables.ownedZones + variables.sharedZones).join(', ') + ', not '
+        + variables.zoneName
+    - expression: >-
+        variables.resource != 'zones' || !(variables.zoneName in variables.sharedZones)
+        || variables.observed
+        && object.metadata.?annotations[?'kflare.dev/deletion-policy'].orValue('') != 'delete'
+      messageExpression: >-
+        'this cluster shares ' + variables.zoneName + ': its Zone must be observed
+        (kflare.dev/management-policy: observe), without kflare.dev/deletion-policy: delete'
+    - expression: >-
+        variables.resource != 'zones' || !(variables.zoneName in variables.sharedZones)
+        || variables.zoneWideKinds.all(k,
+          dyn(resource.List('kflare.dev/v1alpha1', k, object.metadata.namespace)).items.all(r,
+            r.spec.zoneRef.name != object.metadata.name
+            || r.metadata.?annotations[?'kflare.dev/management-policy'].orValue('') == 'observe'))
+      messageExpression: >-
+        'this cluster shares ' + variables.zoneName + ', and a resource in namespace ' + object.metadata.namespace
+        + ' that kflare manages names Zone "' + object.metadata.name + '": it would change that zone as a whole'
+    - expression: >-
+        variables.claimLabels.all(l, !(l in variables.labels)
+          || l in variables.oldLabels && variables.oldLabels[l] == variables.labels[l])
+      messageExpression: >-
+        'only kflare sets the labels that name a resource\'s Cloudflare object: '
+        + variables.claimLabels.filter(l, l in variables.labels).join(', ')
