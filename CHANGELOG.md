@@ -12,6 +12,13 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+### Security
+
+- **The controller is built with `golang.org/x/net` v0.64.0**, which fixes
+  [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052),
+  excessive CPU use in IDNA and HTTP/2 trailer handling. `govulncheck` finds both reachable from the controller's
+  client for the Cloudflare API.
+
 ## v0.6.3 (alpha)
 
 The thirteenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. A
