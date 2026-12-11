@@ -259,6 +259,12 @@ test-alerts: ## Unit-test the chart's alerts with promtool (test/alerts/alerts_t
 	$(CONTAINER_TOOL) run --rm -v "$$d:/alerts:ro" --entrypoint promtool $(PROMTOOL_IMAGE) \
 		test rules /alerts/alerts_test.yaml
 
+# The Kyverno CLI, from its image. config/kyverno's tests also pass with v1.19.2, the oldest release deploy.md names.
+KYVERNO_CLI_IMAGE ?= ghcr.io/kyverno/kyverno-cli:v1.20.0
+.PHONY: test-kyverno
+test-kyverno: ## Test config/kyverno's policy with the Kyverno CLI (config/kyverno/kyverno-test.yaml).
+	$(CONTAINER_TOOL) run --rm -v "$(CURDIR)/config:/config:ro" $(KYVERNO_CLI_IMAGE) test /config/kyverno
+
 .PHONY: helm-package
 helm-package: helm ## Package the chart into dist/.
 	$(HELM) package helm/kflare --destination dist

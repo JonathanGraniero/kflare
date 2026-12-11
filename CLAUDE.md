@@ -87,6 +87,7 @@ With:
 │   ├── rbac/              # Generated role.yaml + kustomize RBAC
 │   ├── default/           # Kustomize base used by make deploy
 │   ├── argocd/, flux/     # Health checks for Argo CD (health.lua) and Flux (healthCheckExprs), with their tests
+│   ├── kyverno/           # A Kyverno policy for a zone shared between clusters, and its tests (make test-kyverno)
 │   └── samples/           # Example CRs
 ├── test/e2e/              # e2e suite on kind: the chart's smoke specs and the live specs (make test-e2e), and
 │                          #   the upgrade from the last release (make test-e2e-upgrade, testdata/upgrade.yaml)
@@ -857,6 +858,18 @@ The issue's decisions went as it proposed: the annotation `kflare.dev/management
   `fields` map for the action's parameters; observed rules are not ordered. A switch to `manage` cannot take over a
   rule kflare did not create (Cloudflare refuses a ref change, 20023): `AlreadyExists` until it is deleted
 - [ ] Left: `WorkerScript`, once it reads a Worker back (#134)
+
+### A zone shared between clusters (#211, `feat/kyverno-shared-zone-policy`)
+**Status:** 🚧 Built 2026-12-10 at the user's request ("pickup the kyverno task"), as one pull request; awaits review
+([design notes](docs/design-notes.md#one-zone-for-several-environments))
+- [x] `config/kyverno/shared-zone.yaml` (a `ValidatingPolicy`) and `rbac.yaml`; deploy.md's One zone for several
+  environments
+- [x] `make test-kyverno` in CI (the Kyverno CLI's image, with kflare's CRDs), and specs that keep the policy's kind
+  and label lists in step with the kinds (`kyvernopolicy_test.go`, and one in each generated CRUD kind's specs)
+- [x] On kind, with Kyverno 1.20.0's admission controller (kflare-dev, 2026-12-10, the user's OK; removed afterwards)
+- [x] The claim label's spec: in its Zone's namespace, a label alone deletes an object no resource claims; filed as
+  #232, the user's OK
+- Left: the merge, and #232
 
 ### Next wave (proposed 2026-10-17)
 **Status:** 🚧 The user picked `ManagedTransform` on 2026-10-22, generated: capability 1 below was built first

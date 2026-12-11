@@ -2237,3 +2237,43 @@ to be started without answering them, so each went as the issue proposed.
   rather than as drift in `content`
 - **Verified live:** the live spec observes the suite's record through a second DNSRecord and checks that its
   `modified_on` stays; it passed in the pull request's Live E2E (run 43992271846, 36 of 36)
+
+## One zone for several environments
+
+Decisions behind `config/kyverno/shared-zone.yaml` (#211), for a dev cluster whose installation shares a zone with
+prod's, and what was checked, on 2026-12-10:
+
+- **A Kyverno `ValidatingPolicy`, one per cluster, its values inline** (the issue's three decisions as proposed), in
+  `config/kyverno` next to the Argo CD and Flux checks rather than in the chart, whose render would need Kyverno's
+  CRDs. Finding a rule's Zone needs `resource.Get`, which a `ValidatingAdmissionPolicy` lacks; deploy.md says which
+  checks would port to one
+- **Allowlists throughout.** Hostnames by #78's matching (lower case, no trailing dot, `*.` for every name below but
+  not the rest itself, a scheme dropped from a route's pattern), so a relative name is refused with the rest. Zones
+  too, where the issue named only the shared ones: a Zone for neither an owned nor a shared zone is refused, so a dev
+  cluster cannot take another zone the token covers
+- **`CustomHostname` is a zone-wide kind**, observed only on a shared zone, as the rule and settings kinds are. It came
+  after the issue, and its hostname is a customer's, not the zone's, so no hostname list could cover it
+- **A rule whose Zone does not exist is refused** (the issue's decision), and so is a Zone for a shared zone that a
+  managed resource in its namespace already names. The second closes what the first leaves open: a rule admitted
+  against a Zone for an owned zone, whose Zone is deleted (its finalizer removed by hand) and created again for the
+  shared zone. Kyverno lists the zone-wide kinds for it, so its lists must name the kinds the cluster has: on a cluster
+  without the `CustomHostname` CRD the list failed and refused every such Zone. Hence "take the policy from the
+  release you run"
+- **kflare's ServiceAccount in `matchConditions`**, not in a validation: Kyverno copies them into its webhook, so the
+  API server never sends kflare's own requests to Kyverno, and kflare's finalizers and claims do not wait on it.
+  Background scans are off, since the claim labels' check needs the request's user
+- **The claim label's spec** (`zonereference_test.go`, a Zone in its own namespace): a resource whose status records
+  no ID deletes the object its claim label names when no resource claims it, a record of another hostname included;
+  one whose status records its own writes the label back. The fix is #232
+- **Lists kept in step:** `kyvernopolicy_test.go` compares the hostname and zone-wide kinds with
+  `generatedZoneDependents`, through the API server's mapping to plurals, and each generated CRUD kind's specs check
+  that the policy names its claim label
+- **Checked with the Kyverno CLI** (`make test-kyverno`, 1.20.0, and 1.19.2 once): 39 cases against kflare's own CRDs
+  (`clusterResources`), the CLI adding each request's resource to what the cluster holds. 26 mutations of the policy,
+  each a rule dropped or loosened or a list entry left out: 25 failed the tests. The CLI sends an update with the same
+  object before and after, so a claim label changed by an update survived it, and was checked on kind instead
+- **Checked on kind** (kflare-dev, Kubernetes 1.34.11, Kyverno 1.20.0 from chart 3.10.0 with only its admission
+  controller; removed afterwards with its CRDs): 24 requests answered as expected, the Zone lookups, the list of what
+  names a Zone, and a claim label changed by an update and by kflare included. Without `rbac.yaml`, Kyverno refused a
+  Zone for the shared zone with `permission denied`. Scaled to 0, Kyverno deleted its webhooks (`IsGoingDown`) and
+  everything went through; with its Service pointing at no pod, a person's request was refused and kflare's went through

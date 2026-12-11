@@ -1,0 +1,8 @@
+# The user who sends the requests of kyverno-test.yaml: anyone but kflare.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: UserInfo
+metadata:
+  name: developer
+userInfo:
+  username: developer@example.com
+  groups: [system:authenticated]

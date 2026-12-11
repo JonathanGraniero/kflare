@@ -1,0 +1,74 @@
+# What the cluster holds when the requests in resources.yaml reach Kyverno: kflare's CRDs, and the resources the
+# policy's resource.Get and resource.List read. The Kyverno CLI adds the requests' own resources to them, so each
+# test of a Zone has a namespace of its own.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: ClusterResource
+metadata:
+  name: cluster
+spec:
+  crds:
+    - ../crd/bases/kflare.dev_cacherules.yaml
+    - ../crd/bases/kflare.dev_configurationrules.yaml
+    - ../crd/bases/kflare.dev_customhostnames.yaml
+    - ../crd/bases/kflare.dev_d1databases.yaml
+    - ../crd/bases/kflare.dev_dnsrecords.yaml
+    - ../crd/bases/kflare.dev_iplists.yaml
+    - ../crd/bases/kflare.dev_kvnamespaces.yaml
+    - ../crd/bases/kflare.dev_managedrulesets.yaml
+    - ../crd/bases/kflare.dev_managedtransforms.yaml
+    - ../crd/bases/kflare.dev_originrules.yaml
+    - ../crd/bases/kflare.dev_r2buckets.yaml
+    - ../crd/bases/kflare.dev_ratelimitrules.yaml
+    - ../crd/bases/kflare.dev_redirectrules.yaml
+    - ../crd/bases/kflare.dev_transformrules.yaml
+    - ../crd/bases/kflare.dev_tunnelconfigurations.yaml
+    - ../crd/bases/kflare.dev_tunnels.yaml
+    - ../crd/bases/kflare.dev_wafcustomrules.yaml
+    - ../crd/bases/kflare.dev_workerroutes.yaml
+    - ../crd/bases/kflare.dev_workerscripts.yaml
+    - ../crd/bases/kflare.dev_zones.yaml
+  resources:
+    # The requests' namespaces, which the Kyverno CLI 1.19 reads.
+    - {apiVersion: v1, kind: Namespace, metadata: {name: web}}
+    - {apiVersion: v1, kind: Namespace, metadata: {name: team-a}}
+    - {apiVersion: v1, kind: Namespace, metadata: {name: zones}}
+    - {apiVersion: v1, kind: Namespace, metadata: {name: observed}}
+    - {apiVersion: v1, kind: Namespace, metadata: {name: legacy}}
+    # Namespace web: an observed Zone for the shared zone, and a Zone for the zone the cluster owns.
+    - apiVersion: kflare.dev/v1alpha1
+      kind: Zone
+      metadata:
+        name: example-com
+        namespace: web
+        annotations: {kflare.dev/management-policy: observe}
+      spec: {accountRef: {name: dev}, name: Example.com}
+    - apiVersion: kflare.dev/v1alpha1
+      kind: Zone
+      metadata: {name: example-dev, namespace: web}
+      spec: {accountRef: {name: dev}, name: example.dev}
+    # Namespace web: an observed rule on the shared zone, and a managed one on the owned zone.
+    - apiVersion: kflare.dev/v1alpha1
+      kind: WAFCustomRule
+      metadata:
+        name: observed-block
+        namespace: web
+        annotations: {kflare.dev/management-policy: observe, kflare.dev/rule-id: 2c0fc9fa937b11eaa1b71b2eb9fb5ac5}
+      spec: {zoneRef: {name: example-com}, expression: http.request.uri.path eq "/admin", action: block}
+    - apiVersion: kflare.dev/v1alpha1
+      kind: CacheRule
+      metadata: {name: cache-static, namespace: web}
+      spec: {zoneRef: {name: example-dev}, expression: http.request.uri.path wildcard "/static/*"}
+    # Namespace observed: an observed rule that names a Zone "watched" that is not there yet.
+    - apiVersion: kflare.dev/v1alpha1
+      kind: WAFCustomRule
+      metadata:
+        name: observed-block
+        namespace: observed
+        annotations: {kflare.dev/management-policy: observe, kflare.dev/rule-id: 2c0fc9fa937b11eaa1b71b2eb9fb5ac5}
+      spec: {zoneRef: {name: watched}, expression: http.request.uri.path eq "/admin", action: block}
+    # Namespace legacy: a managed rule that names a Zone "gone" that is no longer there, as one whose finalizer someone
+    # removed would be. A Zone of that name for the shared zone would put the rule on it.
+    - apiVersion: kflare.dev/v1alpha1
+      kind: WAFCustomRule
+      metadata: {name: block-admin, namespace: legacy}
+      spec: {zoneRef: {name: gone}, expression: http.request.uri.path eq "/admin", action: block}
