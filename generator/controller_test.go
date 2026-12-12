@@ -553,9 +553,9 @@ func TestBuildControllerForAListOfAnotherType(t *testing.T) {
 		t.Errorf("page size = %d, want the spec's maximum per_page, 10000", c.pageSize)
 	}
 	got, err := listedObject(newGoFile(), c)
-	if want := "d1.DatabaseListResponse{\nCreatedAt: current.CreatedAt,\n" +
+	if want := "d1.DatabaseListResponse{\nCreatedAt: current.CreatedAt,\nFileSize: current.FileSize,\n" +
 		"Jurisdiction: d1.DatabaseListResponseJurisdiction(current.Jurisdiction),\nName: current.Name,\n" +
-		"UUID: current.UUID,\nVersion: current.Version,\n}"; err != nil || got != want {
+		"NumTables: current.NumTables,\nUUID: current.UUID,\nVersion: current.Version,\n}"; err != nil || got != want {
 		t.Errorf("listedObject = %q, %v, want %q", got, err, want)
 	}
 }

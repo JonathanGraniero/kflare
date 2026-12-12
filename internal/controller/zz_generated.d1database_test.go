@@ -56,8 +56,10 @@ func (f fakeD1DatabaseAPI) List(_ context.Context, params d1.DatabaseListParams,
 		func(current *d1.D1) d1.DatabaseListResponse {
 			return d1.DatabaseListResponse{
 				CreatedAt:    current.CreatedAt,
+				FileSize:     current.FileSize,
 				Jurisdiction: d1.DatabaseListResponseJurisdiction(current.Jurisdiction),
 				Name:         current.Name,
+				NumTables:    current.NumTables,
 				UUID:         current.UUID,
 				Version:      current.Version,
 			}
