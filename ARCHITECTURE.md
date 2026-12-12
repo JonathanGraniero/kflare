@@ -974,6 +974,12 @@ a token Secret in a namespace where the installation may no longer use Secrets, 
   or a setting of `spec.ssl`, keeps Cloudflare's value rather than reset it, and kflare creates none of the records
   its owner must create. Its per-hostname metadata, wildcard certificates, custom certificates and ciphers are not in
   the kind yet.
+- **A claim label can have kflare delete an object that no resource claims.** A resource whose status records no
+  object deletes the one its claim label names, unless another resource claims it, and kflare reads that object's
+  hostname first only for a resource in another namespace than its Zone's
+  ([#232](https://github.com/JonathanGraniero/kflare/issues/232)). Whoever may edit a resource may write its labels.
+  Where another cluster shares the zone or account, the deploy guide's policy lets only kflare write them
+  ([One zone for several environments](docs/deploy.md#one-zone-for-several-environments)).
 - **Rule order covers kflare's rules only.** A rule created outside kflare keeps its place, so it cannot be ordered
   relative to kflare's rules.
 - **An installation sees its own scope only.** What keeps two resources from managing one Cloudflare object (claims,

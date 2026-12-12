@@ -1,0 +1,12 @@
+# For config/kyverno/shared-zone.yaml: Kyverno's admission controller reads the Zone a resource names, and the
+# resources that name a Zone. The label adds these rules to its ClusterRole.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kyverno:kflare-shared-zone
+  labels:
+    rbac.kyverno.io/aggregate-to-admission-controller: "true"
+rules:
+  - apiGroups: [kflare.dev]
+    resources: ["*"]
+    verbs: [get, list]

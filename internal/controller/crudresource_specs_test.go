@@ -2388,6 +2388,10 @@ func describeCRUDKind[O conditionedObject, A any, R any, L any](t crudKindSpecs[
 				Expect(k.conflictReason).To(Equal(t.conflictReason))
 			})
 
+			It("has the Kyverno policy for a zone shared between clusters let only kflare write its claim label", func() {
+				Expect(kyvernoPolicyList("claimLabels")).To(ContainElement(k.claimLabel))
+			})
+
 			if t.defaulted != nil {
 				It("takes the API's defaults for the fields its sample leaves unset", func() {
 					create(key, nil)
