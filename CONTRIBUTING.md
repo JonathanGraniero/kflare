@@ -266,6 +266,8 @@ A change to how a controller behaves comes with:
 - `main` and the release branches are protected: every change lands through a pull request whose checks (CI, the E2E
   smoke and upgrade tests, and the dependency review) pass on a branch up to date with the one it targets. A code
   owner ([.github/CODEOWNERS](.github/CODEOWNERS)) reviews and merges it
+- The `Claude Review` workflow comments on each bug it finds and gives the change a risk verdict, low, medium or high,
+  in one comment it edits on each push. It is advisory, and skips drafts, forks and Dependabot, which get no secrets
 
 ## Releasing
 
