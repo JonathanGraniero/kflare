@@ -37,6 +37,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Anyone can post an inline comment on a public repository, and the
+      # session holds tokens, so only this job's own comments and maintainers'
+      # reach it, from this file rather than the API.
+      - name: Earlier inline comments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" or
+              (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {path, line, body}' \
+            > "$RUNNER_TEMP/review-comments.jsonl"
 
       - name: Review
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
@@ -56,9 +71,9 @@ jobs:
 
             2. Bugs. Report only defects the change adds or makes worse: wrong behavior, a crash, a Cloudflare object
                or Secret deleted, overwritten or leaked, a security hole, a manifest or an upgrade from the last
-               release that breaks. No style, naming or nits. First list the inline comments already on the pull
-               request with `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments`
-               and skip a bug one of them reports. Post each new one with
+               release that breaks. No style, naming or nits. First read the inline comments already on the pull
+               request, yours and the maintainers', in ${{ runner.temp }}/review-comments.jsonl (one JSON object a
+               line, empty when there are none), and skip a bug one of them reports. Post each new one with
                mcp__github_inline_comment__create_inline_comment on its line: what goes wrong, the input or state
                that triggers it, and the fix.
 
@@ -90,4 +105,4 @@ jobs:
             --model claude-opus-5-5
             --effort high
             --permission-mode default
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments:*)"
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*)"
