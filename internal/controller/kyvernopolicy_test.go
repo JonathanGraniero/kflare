@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	cloudflarev1alpha1 "github.com/JonathanGraniero/kflare/api/v1alpha1"
+	"github.com/JonathanGraniero/kflare/pkg/reconciler"
 )
 
 // kyvernoPolicyLists reads the lists the Kyverno policy for a zone shared between clusters
@@ -78,5 +79,11 @@ var _ = Describe("The Kyverno policy for a zone shared between clusters", func()
 	It("names the claim labels of the kinds without shared specs", func() {
 		Expect(kyvernoPolicyList("claimLabels")).To(ContainElements(tunnelConfigurationKind.claimLabel,
 			workerScriptKind.claimLabel))
+	})
+
+	It("guards the annotation kflare records a create in", func() {
+		data, err := os.ReadFile(filepath.Join("..", "..", "config", "kyverno", "shared-zone.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).To(ContainSubstring("'" + reconciler.CreatingAnnotation + "' in variables.annotations"))
 	})
 })

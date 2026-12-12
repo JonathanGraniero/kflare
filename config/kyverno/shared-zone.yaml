@@ -15,6 +15,8 @@
 #   - a Zone for a zone in neither ownedZones nor sharedZones, and one for a zone in sharedZones that is not observed,
 #     that has the delete deletion policy, or that a resource in its namespace that is not observed already names
 #   - a claim label, which names the Cloudflare object of a resource, set or changed by anyone but kflare
+#   - kflare.dev/creating, which names the object or, on a settings kind, the zone a resource is creating, set or
+#     changed by anyone but kflare
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:
@@ -35,7 +37,8 @@ spec:
         resources: ["*"]
   matchConditions:
     # This cluster: kflare's ServiceAccount, system:serviceaccount:<release namespace>:<release name>. kflare writes
-    # the claim labels, and removes its finalizer from a resource being deleted, whatever the resource holds.
+    # the claim labels and kflare.dev/creating, and removes its finalizer from a resource being deleted, whatever the
+    # resource holds.
     - name: not-kflare
       expression: request.userInfo.username != 'system:serviceaccount:kflare:kflare'
   variables:
@@ -96,6 +99,10 @@ spec:
       expression: object.metadata.?labels.orValue({})
     - name: oldLabels
       expression: "request.operation == 'UPDATE' ? oldObject.metadata.?labels.orValue({}) : {}"
+    - name: annotations
+      expression: object.metadata.?annotations.orValue({})
+    - name: oldAnnotations
+      expression: "request.operation == 'UPDATE' ? oldObject.metadata.?annotations.orValue({}) : {}"
 
   validations:
     - expression: >-
@@ -144,3 +151,11 @@ spec:
       messageExpression: >-
         'only kflare sets the labels that name a resource\'s Cloudflare object: '
         + variables.claimLabels.filter(l, l in variables.labels).join(', ')
+    # kflare records the key of an object, or a settings kind the zone's ID, before it creates or configures it, and a
+    # resource whose status records none acts on what it names: a settings kind's deletion resets that zone.
+    - expression: >-
+        !('kflare.dev/creating' in variables.annotations)
+        || 'kflare.dev/creating' in variables.oldAnnotations
+          && variables.oldAnnotations['kflare.dev/creating'] == variables.annotations['kflare.dev/creating']
+      message: >-
+        only kflare sets kflare.dev/creating, which names the Cloudflare object or zone a resource is creating

@@ -2262,6 +2262,11 @@ prod's, and what was checked, on 2026-12-10:
 - **kflare's ServiceAccount in `matchConditions`**, not in a validation: Kyverno copies them into its webhook, so the
   API server never sends kflare's own requests to Kyverno, and kflare's finalizers and claims do not wait on it.
   Background scans are off, since the claim labels' check needs the request's user
+- **`kflare.dev/creating` guarded like a claim label** (found by the pull request's Claude Review): a settings kind
+  whose status records no zone resets the zone that annotation names on deletion (`resetSettings`), after checking
+  only that its own Zone exists and that no resource in the cluster configures that zone, which in the dev cluster
+  none does. So a `ManagedTransform` for the owned zone, with the shared zone's ID in the annotation, would reset
+  prod's managed transforms. A CRUD kind's key in it stays within the hostname or zone the other checks allow
 - **The claim label's spec** (`zonereference_test.go`, a Zone in its own namespace): a resource whose status records
   no ID deletes the object its claim label names when no resource claims it, a record of another hostname included;
   one whose status records its own writes the label back. The fix is #232

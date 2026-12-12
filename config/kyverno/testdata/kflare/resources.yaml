@@ -3,3 +3,12 @@ apiVersion: kflare.dev/v1alpha1
 kind: DNSRecord
 metadata: {name: claimed-record, namespace: web, labels: {kflare.dev/record-id: 372e67954025e0ba6aaa6d586b9e0b59}}
 spec: {zoneRef: {name: example-com}, name: api.dev.example.com, type: A, content: 192.0.2.1}
+---
+# A resource kflare is configuring a zone for.
+apiVersion: kflare.dev/v1alpha1
+kind: ManagedTransform
+metadata:
+  name: creating-managed-transform
+  namespace: web
+  annotations: {kflare.dev/creating: 023e105f4ecef8ad9ca31a8372d0c353}
+spec: {zoneRef: {name: example-dev}}

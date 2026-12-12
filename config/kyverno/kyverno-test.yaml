@@ -1,8 +1,8 @@
 # The tests of shared-zone.yaml, run by `make test-kyverno` (the Kyverno CLI's `kyverno test config/kyverno`):
 # requests from a user other than kflare (testdata/resources.yaml), against what testdata/cluster.yaml says the
 # cluster holds. testdata/kflare/kyverno-test.yaml sends kflare's own. The CLI sends a request as a CREATE unless a
-# result says otherwise, and an UPDATE with the same object before and after, so a claim label changed by an update
-# is checked on a cluster only (docs/design-notes.md, One zone for several environments).
+# result says otherwise, and an UPDATE with the same object before and after, so a claim label or kflare.dev/creating
+# changed by an update is checked on a cluster only (docs/design-notes.md, One zone for several environments).
 apiVersion: cli.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -46,8 +46,13 @@ results:
   - policy: kflare-shared-zone
     isValidatingPolicy: true
     kind: ManagedTransform
-    resources: [shared-managed-transform]
+    resources: [shared-managed-transform, creating-managed-transform]
     result: fail
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: ManagedTransform
+    resources: [owned-managed-transform]
+    result: pass
   - policy: kflare-shared-zone
     isValidatingPolicy: true
     kind: CustomHostname
@@ -94,5 +99,12 @@ results:
     isValidatingPolicy: true
     kind: KVNamespace
     resources: [claimed-kv]
+    operation: UPDATE
+    result: pass
+  # An update that keeps the kflare.dev/creating kflare wrote.
+  - policy: kflare-shared-zone
+    isValidatingPolicy: true
+    kind: ManagedTransform
+    resources: [creating-managed-transform]
     operation: UPDATE
     result: pass

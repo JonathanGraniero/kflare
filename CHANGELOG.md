@@ -22,8 +22,8 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
   prod's `example.com`. Cloudflare scopes a token to whole zones, so the dev installation's token can change anything
   prod has there. [`config/kyverno/shared-zone.yaml`](config/kyverno/shared-zone.yaml), for Kyverno 1.19 or newer,
   keeps the dev cluster's own manifests to its part: it refuses records and routes outside its hostnames, rules and
-  settings on the shared zone unless they are observed, Zones it may not have, and claim labels that anyone but kflare
-  adds or changes. It guards the cluster's API server, not the token:
+  settings on the shared zone unless they are observed, Zones it may not have, and claim labels or
+  `kflare.dev/creating` that anyone but kflare adds or changes. It guards the cluster's API server, not the token:
   [One zone for several environments](docs/deploy.md#one-zone-for-several-environments) says what it leaves out.
 
 ## v0.6.3 (alpha)

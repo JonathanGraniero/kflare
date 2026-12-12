@@ -1231,6 +1231,10 @@ It checks every request to create or update a kflare resource, but kflare's own,
   other resource claims it ([#232](https://github.com/JonathanGraniero/kflare/issues/232)), as nothing in the dev
   cluster claims prod's objects. A person may keep a claim label or remove it. A tool that restores resources with
   their labels, such as Velero, needs its own condition in `matchConditions`.
+- **A `kflare.dev/creating` that anyone but kflare adds or changes.** kflare records in it the key of the object a
+  resource is creating, or for a settings kind the ID of the zone it is configuring, and a resource whose status
+  records none acts on what it names: a `ManagedTransform` deleted before its first sync resets the zone the
+  annotation names, whatever zone its Zone is for. A person may keep it or remove it, as with a claim label.
 
 kflare's own requests skip the policy, so kflare keeps reconciling and removing its finalizers whatever the policy
 would say of a resource. A resource that existed before the policy and breaks it is still reconciled, but a person's
@@ -1255,8 +1259,8 @@ What the policy does not cover:
   only their claim labels: give each environment an account of its own.
 
 Without Kyverno, a `ValidatingAdmissionPolicy` can do the checks that read no other resource: the hostnames, the claim
-labels, and a Zone's own name and annotations. Finding a resource's Zone, and what names a Zone, needs Kyverno's
-`resource.Get` and `resource.List`.
+labels, `kflare.dev/creating`, and a Zone's own name and annotations. Finding a resource's Zone, and what names a
+Zone, needs Kyverno's `resource.Get` and `resource.List`.
 
 ## Verifying a release
 

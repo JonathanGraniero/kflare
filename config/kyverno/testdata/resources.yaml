@@ -199,3 +199,18 @@ apiVersion: kflare.dev/v1alpha1
 kind: KVNamespace
 metadata: {name: unclaimed-kv, namespace: web, labels: {app.kubernetes.io/name: sessions}}
 spec: {accountRef: {name: dev}, title: sessions}
+---
+# kflare.dev/creating: set by anyone but kflare, refused, even on a resource for the owned zone, since a settings kind
+# whose status records no zone resets the zone it names when deleted; kept as it was on an update, allowed.
+apiVersion: kflare.dev/v1alpha1
+kind: ManagedTransform
+metadata: {name: owned-managed-transform, namespace: web}
+spec: {zoneRef: {name: example-dev}}
+---
+apiVersion: kflare.dev/v1alpha1
+kind: ManagedTransform
+metadata:
+  name: creating-managed-transform
+  namespace: web
+  annotations: {kflare.dev/creating: 023e105f4ecef8ad9ca31a8372d0c353}
+spec: {zoneRef: {name: example-dev}}
