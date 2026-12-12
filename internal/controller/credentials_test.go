@@ -75,6 +75,13 @@ var _ = Describe("resolveAccountToken", func() {
 		Expect(token).To(Equal("default-tok"))
 	})
 
+	It("trims the whitespace a Secret made from a file holds around the token", func() {
+		c := newReader(account("", true), secret(map[string][]byte{"CF_API_TOKEN": []byte(" tok\r\n")}))
+		_, token, err := resolveAccountToken(ctx, c, "app-ns", accountName, true)
+		Expect(err).To(BeNil())
+		Expect(token).To(Equal("tok"))
+	})
+
 	It("reports AccountNotFound when the account does not exist", func() {
 		_, _, err := resolveAccountToken(ctx, newReader(), "app-ns", accountName, true)
 		Expect(err).NotTo(BeNil())
