@@ -869,7 +869,8 @@ The issue's decisions went as it proposed: the annotation `kflare.dev/management
 - [x] On kind, with Kyverno 1.20.0's admission controller (kflare-dev, 2026-12-10, the user's OK; removed afterwards)
 - [x] The claim label's spec: in its Zone's namespace, a label alone deletes an object no resource claims; filed as
   #232, the user's OK
-- Left: the merge, and #232
+- [x] Merged as #233 (2026-12-12). #232, a claim label alone deleting an object the spec does not describe:
+  `fix/claim-label-delete-232`
 
 ### Next wave (proposed 2026-10-17)
 **Status:** 🚧 The user picked `ManagedTransform` on 2026-10-22, generated: capability 1 below was built first

@@ -1597,6 +1597,96 @@ func describeCRUDHandOff[O conditionedObject, A any, R any, L any](e *crudSpecEn
 // describeCRUDReferences runs the specs of a kind's references to resources of
 // other kinds: a resource waits for each, sends what it gives, follows it to
 // another resource or, unset, sends nothing.
+// describeCRUDClaimLabel runs the specs of a deletion whose object only the
+// resource's claim label names, which whoever may edit the resource may write
+// (#232): the object goes only if it is the one the spec describes.
+func describeCRUDClaimLabel[O conditionedObject, A any, R any, L any](e *crudSpecEnv[O, A, R, L]) {
+	t, k, ctx, ns := e.t, e.t.kind, e.ctx, crudSpecNamespace
+	key, accountName, parentName, parentID := e.key, e.accountName, e.parentName, e.parentID
+	byKey := k.list == nil && k.listAll == nil
+
+	// deleteWithoutStatus deletes the resource whose status records nothing,
+	// and returns the Events of the deletion.
+	deleteWithoutStatus := func() *events.FakeRecorder {
+		Expect(k8sClient.Status().Update(ctx, clearedStatus(k, e.get()))).To(Succeed())
+		recorder := events.NewFakeRecorder(10)
+		SetEventRecorder(recorder)
+		DeferCleanup(func() { SetEventRecorder(nil) })
+		Expect(k8sClient.Delete(ctx, e.get())).To(Succeed())
+		return recorder
+	}
+	expectGone := func() {
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, k.newObject()))).To(BeTrue())
+	}
+
+	Describe("deletion by its claim label alone", func() {
+		It("keeps a "+k.noun+" of another "+t.keyField+" that only its claim label names, which no resource "+
+			"claims, with a Warning Event", func() {
+			e.createParent(true)
+			obj := t.newResource(key, parentName)
+			victim := e.seed("victim", "victim-"+k.key(obj))
+			before := e.store.objects[victim]
+			obj.SetLabels(map[string]string{k.claimLabel: victim})
+			obj.SetFinalizers([]string{reconciler.Finalizer})
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			recorder := deleteWithoutStatus()
+			_, err := e.reconcileIt()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(e.store.writes).To(BeZero(), "a claim label deleted an object the spec does not describe")
+			Expect(e.store.objects[victim]).To(Equal(before))
+			expectGone()
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning "+k.conflictReason),
+				ContainSubstring(fmt.Sprintf("%s %s, which only the claim label of this %s names", k.noun, victim,
+					k.name)), ContainSubstring("stays in Cloudflare"))))
+		})
+
+		for _, ref := range t.references {
+			if ref.name == "" {
+				continue
+			}
+			It("keeps the "+k.noun+" its claim names when its "+ref.kind+" is gone, with a Warning Event", func() {
+				id := e.synced(nil)
+				referenced, _ := crudReferencedKinds[ref.kind](types.NamespacedName{Name: ref.name, Namespace: ns},
+					accountName)
+				forceDelete(ctx, referenced, client.ObjectKeyFromObject(referenced))
+				recorder := deleteWithoutStatus()
+				_, err := e.reconcileIt()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(e.store.objects).To(HaveKey(id), "without its "+ref.kind+", the spec describes no object")
+				expectGone()
+				Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning "+ref.kind+"NotFound"),
+					ContainSubstring("stays in Cloudflare"))))
+			})
+		}
+
+		It("keeps the finalizer when finding the "+k.noun+" its claim names fails, so deletion is retried", func() {
+			e.synced(nil)
+			if byKey {
+				e.store.getErr = errors.New("unavailable")
+			} else {
+				e.store.listErr = errors.New("unavailable")
+			}
+			deleteWithoutStatus()
+			_, err := e.reconcileIt()
+			Expect(err).To(MatchError("unavailable"))
+			Expect(e.get().GetFinalizers()).To(ContainElement(reconciler.Finalizer))
+			Expect(e.store.objects).To(HaveLen(1))
+		})
+
+		if !byKey {
+			It("finishes when the list that finds the "+k.noun+" its claim names reports its "+e.cloudflareParent+
+				" gone", func() {
+				e.synced(nil)
+				e.store.listErr = fakeCRUDNotFound(http.MethodGet, parentID, "")
+				deleteWithoutStatus()
+				_, err := e.reconcileIt()
+				Expect(err).NotTo(HaveOccurred())
+				expectGone()
+			})
+		}
+	})
+}
+
 func describeCRUDReferences[O conditionedObject, A any, R any, L any](e *crudSpecEnv[O, A, R, L]) {
 	t, k, ctx, ns := e.t, e.t.kind, e.ctx, crudSpecNamespace
 	key, base, accountName, otherAccountName, parentName := e.key, e.base, e.accountName, e.otherAccountName, e.parentName
@@ -2307,6 +2397,7 @@ func describeCRUDKind[O conditionedObject, A any, R any, L any](t crudKindSpecs[
 		describeCRUDReferences(e)
 		describeCRUDAtOnce(e)
 		describeCRUDHandOff(e)
+		describeCRUDClaimLabel(e)
 
 		Describe("Reconcile", func() {
 			It("returns no error when the resource does not exist", func() {

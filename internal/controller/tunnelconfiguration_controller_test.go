@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/cloudflare/cloudflare-go/v7/option"
 	"github.com/cloudflare/cloudflare-go/v7/zero_trust"
@@ -745,6 +746,47 @@ var _ = Describe("TunnelConfiguration Controller", func() {
 			Expect(fake.updateIDs).To(Equal([]string{fakeTunnelID}))
 			Expect(sentConfig(fake.updates[0])).To(Equal(tunnelConfigJSON{Ingress: []ingressRuleJSON{{Service: "http_status:404"}}}))
 			expectConfigGone()
+		})
+
+		// Whoever may edit a TunnelConfiguration may write its claim label (#232).
+		setClaim := func(tunnelID string) {
+			tc := getConfig()
+			tc.Labels = map[string]string{cloudflarev1alpha1.TunnelConfigurationIDLabel: tunnelID}
+			Expect(k8sClient.Update(ctx, tc)).To(Succeed())
+		}
+		configured := storedTunnelConfig{Config: tunnelConfigJSON{Ingress: expectedRules("http_status:404")}}
+
+		It("resets the rules of its Tunnel's tunnel, which its claim names, when no status recorded it", func() {
+			readyEnv(nil)
+			setClaim(fakeTunnelID)
+			startDeletion()
+
+			fake := &fakeTunnelConfigurationAPI{getResult: configured}
+			_, err := reconcileConfig(reconcilerWithFakeTunnelConfigurationAPI(fake), configKey)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fake.calls).To(Equal([]string{"Get", "Update"}))
+			Expect(fake.updateIDs).To(Equal([]string{fakeTunnelID}))
+			expectConfigGone()
+		})
+
+		It("leaves the rules of another tunnel that only its claim label names, with a Warning Event", func() {
+			recorder := events.NewFakeRecorder(10)
+			SetEventRecorder(recorder)
+			DeferCleanup(func() { SetEventRecorder(nil) })
+			readyEnv(nil)
+			setClaim("tun-other")
+			startDeletion()
+
+			fake := &fakeTunnelConfigurationAPI{getResult: configured}
+			_, err := reconcileConfig(reconcilerWithFakeTunnelConfigurationAPI(fake), configKey)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fake.calls).To(Equal([]string{"Get"}), "only its Tunnel's tunnel is read")
+			Expect(fake.getIDs).To(Equal([]string{fakeTunnelID}))
+			expectConfigGone()
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning TunnelAlreadyConfigured"),
+				ContainSubstring("tunnel configuration tun-other"),
+				ContainSubstring(fmt.Sprintf("not the tunnel configuration %q its spec describes", fakeTunnelID)),
+				ContainSubstring("stays in Cloudflare"))))
 		})
 
 		It("hands a tunnel's rules to the configuration that replaces it, without resetting them", func() {

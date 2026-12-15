@@ -68,7 +68,12 @@ it would delete: a reconcile that failed before it wrote status leaves the objec
 a person, and an observed resource switched to `manage` keeps in status an object another resource manages (see
 [Observing a resource](#observing-a-resource)). kflare deletes that object only when no other resource claims it, and
 otherwise leaves it with a Warning Event of the kind's conflict reason, so that someone who may edit resources in one
-namespace cannot have kflare delete an object a resource elsewhere manages.
+namespace cannot have kflare delete an object a resource elsewhere manages. When only the claim label names it, the
+object must also be the one the spec describes: the one the resource finds by its key (a record's name, type and
+content, a KV namespace's title, a route's pattern), as a resource that claims and adopts nothing would. Any other is
+left the same way, in the Zone's own namespace too, and for the account's kinds, which have no hostname: nothing in a
+cluster claims the objects of another cluster that shares its zone or account. So is the object of a resource whose
+spec cannot be resolved, because a resource it references is gone or not ready.
 
 Such a resource follows its Zone, in whichever namespace, and its own namespace's labels through watches. A Zone being
 deleted waits for the resources in other namespaces that it allows, as for those in its own; one it does not allow has
@@ -858,6 +863,10 @@ Before any of that, a resource whose object another resource in its namespace de
 one, whatever the policy: a renamed resource's object is neither deleted nor left without an owner (see
 [Renaming a resource](#renaming-a-resource)).
 
+A resource whose status records no object, because a reconcile failed before it wrote status, deletes the object its
+claim label names only if no other resource claims it and it is the one the spec describes. Otherwise the object stays,
+with a Warning Event of the kind's conflict reason (see [Resource model](#resource-model)).
+
 ```yaml
 metadata:
   annotations:
@@ -974,12 +983,6 @@ a token Secret in a namespace where the installation may no longer use Secrets, 
   or a setting of `spec.ssl`, keeps Cloudflare's value rather than reset it, and kflare creates none of the records
   its owner must create. Its per-hostname metadata, wildcard certificates, custom certificates and ciphers are not in
   the kind yet.
-- **A claim label can have kflare delete an object that no resource claims.** A resource whose status records no
-  object deletes the one its claim label names, unless another resource claims it, and kflare reads that object's
-  hostname first only for a resource in another namespace than its Zone's
-  ([#232](https://github.com/JonathanGraniero/kflare/issues/232)). Whoever may edit a resource may write its labels.
-  Where another cluster shares the zone or account, the deploy guide's policy lets only kflare write them
-  ([One zone for several environments](docs/deploy.md#one-zone-for-several-environments)).
 - **Rule order covers kflare's rules only.** A rule created outside kflare keeps its place, so it cannot be ordered
   relative to kflare's rules.
 - **An installation sees its own scope only.** What keeps two resources from managing one Cloudflare object (claims,

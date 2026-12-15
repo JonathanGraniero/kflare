@@ -716,15 +716,15 @@ func describeCRUDSharedZone[O conditionedObject, A any, R any, L any](e *crudSpe
 		})
 	})
 
-	// In its Zone's own namespace, kflare does not read the object a claim label names before it deletes it, as it
-	// does for a resource in another namespace: whoever may edit the resource may point it at any object of the zone
-	// that no other resource claims. Where that is another cluster's, the Kyverno policy for a zone shared between
-	// clusters lets only kflare write claim labels (config/kyverno/shared-zone.yaml) until #232 fixes it.
+	// In its Zone's own namespace, kflare reads no hostname of the object a claim label names, as it does for a
+	// resource in another namespace: whoever may edit the resource may point it at any object of the zone. The
+	// object goes only if it is the one the spec describes, by a key that holds the hostname (#232).
 	Describe("a Zone in its own namespace", func() {
-		It("deletes a "+k.noun+" of another hostname that only its claim label names, which no resource claims",
+		It("leaves a "+k.noun+" of another hostname that only its claim label names, which no resource claims",
 			func() {
 				e.createParent(true)
 				victim := e.seed("victim", victimKey)
+				before := e.store.objects[victim]
 				obj := t.newResource(key, e.zoneName)
 				obj.SetLabels(map[string]string{k.claimLabel: victim})
 				obj.SetFinalizers([]string{reconciler.Finalizer})
@@ -733,7 +733,7 @@ func describeCRUDSharedZone[O conditionedObject, A any, R any, L any](e *crudSpe
 				_, err := e.reconcileIt()
 				Expect(err).NotTo(HaveOccurred())
 
-				Expect(e.store.objects).NotTo(HaveKey(victim), "the claim label reached another hostname's object")
+				Expect(e.store.objects[victim]).To(Equal(before), "the claim label reached another hostname's object")
 				expectGone()
 			})
 
