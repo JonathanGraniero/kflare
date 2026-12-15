@@ -12,6 +12,27 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+## v0.6.4 (alpha)
+
+The fourteenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. It stops
+a claim label from having kflare delete an object the resource's spec does not describe, takes an API token stored
+with a trailing newline, and adds a Kyverno policy for a zone shared between clusters. **Manifests and Helm values
+written for v0.6.3 apply unchanged**: read [Upgrading from v0.6.3](#upgrading-from-v063).
+
+```sh
+helm upgrade kflare oci://ghcr.io/jonathangraniero/charts/kflare --version 0.6.4 -n kflare-system \
+  --values kflare-values.yaml
+```
+
+Use the namespace you installed into. The image is `ghcr.io/jonathangraniero/kflare:0.6.4`, for `linux/amd64` and
+`linux/arm64`. The deploy guide's [Verifying a release](docs/deploy.md#verifying-a-release) checks both signatures
+before you install. To install kflare for the first time, follow the
+[README's quickstart](README.md#quickstart-expose-a-service-through-a-cloudflare-tunnel).
+
+### Upgrading from v0.6.3
+
+- **No manifest or values changes.** The CRDs and the controller's permissions are the same as v0.6.3's
+
 ### Security
 
 - **The controller is built with `golang.org/x/net` v0.64.0**, which fixes
@@ -43,6 +64,10 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
   `kubectl create secret --from-file` or `echo ... | base64`, often ends in a newline, which no HTTP header may hold:
   every call failed before it left the controller, with `invalid header field value for "Authorization"`, and the
   `CloudflareAccount` retried forever. kflare now trims the whitespace around the token it reads.
+
+### Known limitations
+
+v0.6.0's, unchanged. [ARCHITECTURE.md](ARCHITECTURE.md#known-limitations) explains each.
 
 ## v0.6.3 (alpha)
 
