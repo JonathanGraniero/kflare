@@ -17,6 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -500,14 +501,34 @@ var _ = Describe("DNSRecord hooks", func() {
 			Expect(store.objects).To(HaveLen(1))
 		})
 
-		It("finds the record it claimed when its status was not recorded", func() {
-			seed("mine", "192.0.2.9", nil)
-			seed("other", "192.0.2.1", nil)
+		// Whoever may edit a DNSRecord may write its claim label (#232).
+		It("takes no member of the set of another content that its claim label names, and joins the set", func() {
+			seed("theirs", "192.0.2.9", nil)
+			seed("another", "192.0.2.8", nil)
 			createRecord(key, func(record *cloudflarev1alpha1.DNSRecord) {
-				record.Labels = map[string]string{cloudflarev1alpha1.DNSRecordIDLabel: "mine"}
+				record.Labels = map[string]string{cloudflarev1alpha1.DNSRecordIDLabel: "theirs"}
 			})
 			sync()
-			Expect(getRecord().Status.CloudflareMetadata.RecordID).To(Equal("mine"))
+			id := getRecord().Status.CloudflareMetadata.RecordID
+			Expect(id).NotTo(BeElementOf("theirs", "another"))
+			Expect(getRecord().Labels).To(HaveKeyWithValue(cloudflarev1alpha1.DNSRecordIDLabel, id))
+			Expect(store.objects["theirs"].Content).To(Equal("192.0.2.9"))
+			Expect(store.objects).To(HaveLen(3))
+		})
+
+		It("leaves the only member of the set, of another content, that its claim label names when its status "+
+			"records none, with the adoption policy", func() {
+			seed("other", "192.0.2.9", nil)
+			createRecord(key, func(record *cloudflarev1alpha1.DNSRecord) {
+				adoptOrCreate(record)
+				record.Labels = map[string]string{cloudflarev1alpha1.DNSRecordIDLabel: "other"}
+			})
+			Expect(k8sClient.Delete(ctx, getRecord())).To(Succeed())
+			_, err := reconcileRecord()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(store.objects).To(HaveKey("other"))
+			Expect(store.writes).To(BeZero())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &cloudflarev1alpha1.DNSRecord{}))).To(BeTrue())
 		})
 
 		It("finds a record in a later page", func() {

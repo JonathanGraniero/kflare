@@ -217,23 +217,19 @@ func tagsEqual(a, b []string) bool {
 
 // findDNSRecord returns the ID of the record that is record's, among the
 // zone's records of its name and type, or "" when a new record joins them. It is
-// the one its claim names, or the one that holds what the spec asks for, so
-// DNSRecords for the members of a set (several MX, TXT or A records) each find
-// their own. That one may be another DNSRecord's: Cloudflare refuses two
-// identical records, so the shared loop reports the conflict. With an adoption
-// policy, a record that does not match is it when it is the only one and no
-// other DNSRecord manages it: without one, an existing record whose content
-// differs is left as it is, a separate member of the set.
+// the one that holds what the spec asks for, so DNSRecords for the members of a
+// set (several MX, TXT or A records) each find their own. That one may be
+// another DNSRecord's: Cloudflare refuses two identical records, so the shared
+// loop reports the conflict. The claim label picks no record: whoever may edit
+// the DNSRecord may write it (#232). With an adoption policy, a record that does
+// not match is it when it is the only one and no other DNSRecord manages it:
+// without one, an existing record whose content differs is left as it is, a
+// separate member of the set.
 func findDNSRecord(ctx context.Context, c client.Client, api DNSRecordAPI, record *cloudflarev1alpha1.DNSRecord,
 	zoneID string, refs map[string]string) (string, *dns.RecordResponse, error) {
 	candidates, err := listDNSRecordSet(ctx, api, record, zoneID)
 	if err != nil {
 		return "", nil, err
-	}
-	for i := range candidates {
-		if ownsID(record, cloudflarev1alpha1.DNSRecordIDLabel, candidates[i].ID) {
-			return candidates[i].ID, nil, nil
-		}
 	}
 	for i := range candidates {
 		if dnsRecordHolds(record, &candidates[i], refs) {

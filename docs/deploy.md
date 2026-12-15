@@ -1227,10 +1227,11 @@ It checks every request to create or update a kflare resource, but kflare's own,
   in its namespace that is not observed names it: otherwise a Zone deleted and created again for the shared zone
   would put that resource's rule there.
 - **A claim label that anyone but kflare adds or changes.** `kflare.dev/record-id` and the other claim labels name a
-  resource's Cloudflare object, and a resource whose status records none deletes the object its label names when no
-  other resource claims it ([#232](https://github.com/JonathanGraniero/kflare/issues/232)), as nothing in the dev
-  cluster claims prod's objects. A person may keep a claim label or remove it. A tool that restores resources with
-  their labels, such as Velero, needs its own condition in `matchConditions`.
+  resource's Cloudflare object, and kflare takes the object a label names, if its key is the spec's, as one the
+  resource created: it changes it without the adoption annotation, and deletes it with the resource. kflare deletes no
+  object whose key differs from the spec's for a label alone, but the policy keeps the labels kflare's to write. A
+  person may keep a claim label or remove it. A tool that restores resources with their labels, such as Velero, needs
+  its own condition in `matchConditions`.
 - **A `kflare.dev/creating` that anyone but kflare adds or changes.** kflare records in it the key of the object a
   resource is creating, or for a settings kind the ID of the zone it is configuring, and a resource whose status
   records none acts on what it names: a `ManagedTransform` deleted before its first sync resets the zone the

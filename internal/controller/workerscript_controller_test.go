@@ -726,6 +726,42 @@ var _ = Describe("WorkerScript Controller", func() {
 			expectWorkerGone()
 		})
 
+		// Whoever may edit a WorkerScript may write its claim label (#232).
+		setClaim := func(name string) {
+			ws := getWorker()
+			ws.Labels = map[string]string{cloudflarev1alpha1.WorkerScriptIDLabel: name}
+			Expect(k8sClient.Update(ctx, ws)).To(Succeed())
+		}
+
+		It("deletes the Worker its claim names when no status recorded it", func() {
+			readyEnv(nil)
+			setClaim(scriptName)
+			startDeletion()
+
+			fake := &fakeWorkerScriptAPI{workers: []cf.WorkerMetaData{{ID: scriptName}}}
+			_, err := reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fake.deletes).To(Equal([]string{scriptName}))
+			expectWorkerGone()
+		})
+
+		It("leaves a Worker of another name that only its claim label names, with a Warning Event", func() {
+			recorder := events.NewFakeRecorder(10)
+			SetEventRecorder(recorder)
+			DeferCleanup(func() { SetEventRecorder(nil) })
+			readyEnv(nil)
+			setClaim("another-worker")
+			startDeletion()
+
+			fake := &fakeWorkerScriptAPI{workers: []cf.WorkerMetaData{{ID: scriptName}, {ID: "another-worker"}}}
+			_, err := reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fake.deletes).To(BeEmpty())
+			expectWorkerGone()
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning "+reasonNameConflict),
+				ContainSubstring("Worker another-worker"), ContainSubstring("stays in Cloudflare"))))
+		})
+
 		DescribeTable("skips Cloudflare and removes the finalizer",
 			func(annotations map[string]string, uploaded bool) {
 				readyEnv(annotations)

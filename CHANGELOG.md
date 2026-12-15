@@ -25,6 +25,17 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
   settings on the shared zone unless they are observed, Zones it may not have, and claim labels or
   `kflare.dev/creating` that anyone but kflare adds or changes. It guards the cluster's API server, not the token:
   [One zone for several environments](docs/deploy.md#one-zone-for-several-environments) says what it leaves out.
+- **kflare no longer deletes an object that a resource names only by its claim label unless the spec describes it**
+  ([#232](https://github.com/JonathanGraniero/kflare/issues/232)). A resource whose status recorded no object, such as
+  one whose spec Cloudflare refused, or one deleted before its first reconcile, was deleted with the object its claim
+  label (`kflare.dev/<kind>-id`) named whenever no other resource claimed it. Whoever may edit a resource can write
+  that label, so they could have kflare delete any object of the zone or account that the installation does not
+  manage, such as another cluster's record or KV namespace, or a zone. kflare now finds the object by the spec's key
+  first (a record's name, type and content, a KV namespace's title, a route's pattern), and leaves one that is not the
+  label's, or that an `IPList` may not take (a list of another kind), with a Warning Event of the kind's conflict
+  reason, as it does for an object another resource claims. A `DNSRecord` also no longer takes the member of its
+  record set that its label names, whatever that member's content: it went on to overwrite it, and then delete it with
+  the resource. It finds its record by its content, as without a label.
 
 ### The controller
 

@@ -2268,8 +2268,9 @@ prod's, and what was checked, on 2026-12-10:
   none does. So a `ManagedTransform` for the owned zone, with the shared zone's ID in the annotation, would reset
   prod's managed transforms. A CRUD kind's key in it stays within the hostname or zone the other checks allow
 - **The claim label's spec** (`zonereference_test.go`, a Zone in its own namespace): a resource whose status records
-  no ID deletes the object its claim label names when no resource claims it, a record of another hostname included;
-  one whose status records its own writes the label back. The fix is #232
+  no ID deleted the object its claim label names when no resource claimed it, a record of another hostname included;
+  one whose status records its own writes the label back. #232 fixed it: such an object goes only if the resource
+  finds it by the spec's key (`checkDescribed`), so the spec now expects it kept
 - **Lists kept in step:** `kyvernopolicy_test.go` compares the hostname and zone-wide kinds with
   `generatedZoneDependents`, through the API server's mapping to plurals, and each generated CRUD kind's specs check
   that the policy names its claim label
