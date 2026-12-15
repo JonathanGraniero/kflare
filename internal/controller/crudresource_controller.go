@@ -1287,9 +1287,10 @@ func (r *crudResourceReconciler[O, A, R, L]) deleteObject(ctx context.Context, o
 // checkDescribed returns why obj, whose status records no object, may not
 // delete the object id its claim label names, nil if it may: the object must
 // be the one obj finds by its spec's key in the account or zone parentID, as a
-// resource that claims and adopts nothing finds it, so that neither the label
-// nor the adoption policy picks it. The spec describes no object while a
-// reference gives no value: its referenced resource is missing or not ready.
+// resource that adopts nothing finds it, so that its adoption policy picks no
+// object, and one the kind's refuse hook takes, as an IPList takes no list of
+// another kind. The spec describes no object while a reference gives no value:
+// its referenced resource is missing or not ready.
 func (r *crudResourceReconciler[O, A, R, L]) checkDescribed(ctx context.Context, api A, obj O, accountName,
 	parentID, id string) (*conditionError, error) {
 	k := r.kind
@@ -1298,18 +1299,26 @@ func (r *crudResourceReconciler[O, A, R, L]) checkDescribed(ctx context.Context,
 		return condErr, nil
 	}
 	bare := obj.DeepCopyObject().(O)
-	bare.SetLabels(nil)
 	bare.SetAnnotations(nil)
 	key := r.objectKey(bare, refs)
-	found, _, err := r.find(ctx, api, bare, parentID, key, refs)
-	if err != nil || found == id {
+	found, current, err := r.find(ctx, api, bare, parentID, key, refs)
+	switch {
+	case err != nil:
 		return nil, err
+	case found != id:
+		return &conditionError{
+			Reason: k.conflictReason,
+			Message: fmt.Sprintf("%s %s, which only the claim label of this %s names, is not the %s %q its spec "+
+				"describes", k.noun, id, k.name, k.noun, key),
+		}, nil
+	case k.hooks.refuse == nil:
+		return nil, nil
+	case current == nil:
+		if current, err = k.get(ctx, api, obj, parentID, id); err != nil {
+			return nil, err
+		}
 	}
-	return &conditionError{
-		Reason: k.conflictReason,
-		Message: fmt.Sprintf("%s %s, which only the claim label of this %s names, is not the %s %q its spec "+
-			"describes", k.noun, id, k.name, k.noun, key),
-	}, nil
+	return k.hooks.refuse(current), nil
 }
 
 // deletionParent returns where a resource's object is deleted from. A zone's

@@ -1594,9 +1594,6 @@ func describeCRUDHandOff[O conditionedObject, A any, R any, L any](e *crudSpecEn
 	})
 }
 
-// describeCRUDReferences runs the specs of a kind's references to resources of
-// other kinds: a resource waits for each, sends what it gives, follows it to
-// another resource or, unset, sends nothing.
 // describeCRUDClaimLabel runs the specs of a deletion whose object only the
 // resource's claim label names, which whoever may edit the resource may write
 // (#232): the object goes only if it is the one the spec describes.
@@ -1681,12 +1678,16 @@ func describeCRUDClaimLabel[O conditionedObject, A any, R any, L any](e *crudSpe
 				deleteWithoutStatus()
 				_, err := e.reconcileIt()
 				Expect(err).NotTo(HaveOccurred())
+				Expect(e.store.objects).To(HaveLen(1), "a list that found nothing deletes nothing")
 				expectGone()
 			})
 		}
 	})
 }
 
+// describeCRUDReferences runs the specs of a kind's references to resources of
+// other kinds: a resource waits for each, sends what it gives, follows it to
+// another resource or, unset, sends nothing.
 func describeCRUDReferences[O conditionedObject, A any, R any, L any](e *crudSpecEnv[O, A, R, L]) {
 	t, k, ctx, ns := e.t, e.t.kind, e.ctx, crudSpecNamespace
 	key, base, accountName, otherAccountName, parentName := e.key, e.base, e.accountName, e.otherAccountName, e.parentName

@@ -501,17 +501,21 @@ var _ = Describe("DNSRecord hooks", func() {
 			Expect(store.objects).To(HaveLen(1))
 		})
 
-		It("finds the record it claimed when its status was not recorded", func() {
-			seed("mine", "192.0.2.9", nil)
-			seed("other", "192.0.2.1", nil)
+		// Whoever may edit a DNSRecord may write its claim label (#232).
+		It("takes no member of the set of another content that its claim label names, and joins the set", func() {
+			seed("theirs", "192.0.2.9", nil)
+			seed("another", "192.0.2.8", nil)
 			createRecord(key, func(record *cloudflarev1alpha1.DNSRecord) {
-				record.Labels = map[string]string{cloudflarev1alpha1.DNSRecordIDLabel: "mine"}
+				record.Labels = map[string]string{cloudflarev1alpha1.DNSRecordIDLabel: "theirs"}
 			})
 			sync()
-			Expect(getRecord().Status.CloudflareMetadata.RecordID).To(Equal("mine"))
+			id := getRecord().Status.CloudflareMetadata.RecordID
+			Expect(id).NotTo(BeElementOf("theirs", "another"))
+			Expect(getRecord().Labels).To(HaveKeyWithValue(cloudflarev1alpha1.DNSRecordIDLabel, id))
+			Expect(store.objects["theirs"].Content).To(Equal("192.0.2.9"))
+			Expect(store.objects).To(HaveLen(3))
 		})
 
-		// Whoever may edit a DNSRecord may write its claim label (#232).
 		It("leaves the only member of the set, of another content, that its claim label names when its status "+
 			"records none, with the adoption policy", func() {
 			seed("other", "192.0.2.9", nil)
