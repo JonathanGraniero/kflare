@@ -12,6 +12,30 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+## v0.6.5 (alpha)
+
+The fifteenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. It stops a
+`WorkerScript` from binding a `CloudflareAccount`'s token Secret, which let whoever may apply one read the token.
+**Manifests and Helm values written for v0.6.4 apply unchanged, unless a `WorkerScript` binds a token Secret**: read
+[Upgrading from v0.6.4](#upgrading-from-v064).
+
+```sh
+helm upgrade kflare oci://ghcr.io/jonathangraniero/charts/kflare --version 0.6.5 -n kflare-system \
+  --values kflare-values.yaml
+```
+
+Use the namespace you installed into. The image is `ghcr.io/jonathangraniero/kflare:0.6.5`, for `linux/amd64` and
+`linux/arm64`. The deploy guide's [Verifying a release](docs/deploy.md#verifying-a-release) checks both signatures
+before you install. To install kflare for the first time, follow the
+[README's quickstart](README.md#quickstart-expose-a-service-through-a-cloudflare-tunnel).
+
+### Upgrading from v0.6.4
+
+- **No values changes.** The CRDs and the controller's permissions are the same as v0.6.4's
+- **A `WorkerScript` that binds a token Secret stops being updated**, with reason `BindingSecretNotAllowed`, and its
+  Worker keeps the token until you move the binding to a Secret of its own. "Security", below, has the commands that
+  find one. No other manifest needs a change
+
 ### Security
 
 - **A `WorkerScript` can no longer bind a `CloudflareAccount`'s token Secret.** A secret binding (`secretKeyRef`)
