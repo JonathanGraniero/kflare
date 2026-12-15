@@ -316,6 +316,10 @@ kubectl get tunnelconfiguration -o yaml   # check Ready + cloudflareMetadata.ver
   to seconds and would never match
 - The hash covers script, format, compatibility settings and bindings; secret bindings contribute the Secret's
   UID/resourceVersion, never the value
+- A secret binding cannot name a CloudflareAccount's token Secret (`BindingSecretNotAllowed`): one that any
+  account's `spec.tokenSecretRef` or `status.protectedTokenSecret` names, checked before the Secret is read, or one
+  that still carries `kflare.dev/token-protection`. Whoever may apply a WorkerScript writes the Worker's code, which
+  can return what it binds, so the binding would give them the API token without permission to read the Secret
 - Any change made outside kflare triggers one re-upload, including toggling the workers.dev subdomain (verified
   live); the re-upload keeps the subdomain enabled
 - Routes are not part of WorkerScript: they are zone-level resources with their own IDs, managed by `WorkerRoute`

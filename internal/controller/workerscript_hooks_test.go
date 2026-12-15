@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	cloudflarev1alpha1 "github.com/JonathanGraniero/kflare/api/v1alpha1"
@@ -120,6 +122,80 @@ var _ = Describe("WorkerScript hooks", func() {
 		Expect(resolveWorkerUpload(ctx, k8sClient, ws, second)).To(BeNil())
 		Expect(second[workerHashValue]).NotTo(Equal(first[workerHashValue]),
 			"the same value, in another version of the Secret")
+	})
+
+	Describe("a CloudflareAccount's token Secret", func() {
+		binding := cloudflarev1alpha1.WorkerBinding{Name: "API_KEY",
+			SecretKeyRef: &cloudflarev1alpha1.WorkerKeyReference{Name: secretName, Key: "api-key"}}
+		// accountWithToken creates an account whose token Secret is name, in namespace.
+		accountWithToken := func(name, namespace string) *cloudflarev1alpha1.CloudflareAccount {
+			account := &cloudflarev1alpha1.CloudflareAccount{
+				ObjectMeta: metav1.ObjectMeta{Name: accountName},
+				Spec: cloudflarev1alpha1.CloudflareAccountSpec{AccountID: "acct-ws-hooks",
+					TokenSecretRef: cloudflarev1alpha1.SecretReference{Name: name, Namespace: namespace, Key: "api-key"}},
+			}
+			create(account)
+			return account
+		}
+		expectRefused := func(c client.Client) {
+			GinkgoHelper()
+			value, version, condErr := bindingSecret(ctx, c, ns, binding)
+			Expect(condErr).To(Equal(&conditionError{
+				Reason: "BindingSecretNotAllowed",
+				Message: `Secret default/ws-hooks-secret for binding "API_KEY" holds a CloudflareAccount's API token, ` +
+					"which a Worker may not bind: keep the binding's value in a Secret of its own",
+			}))
+			Expect(value + version).To(BeEmpty())
+		}
+
+		It("is not bound by a Worker, nor read for one", func() {
+			createSecret()
+			accountWithToken(secretName, ns)
+			// A client that fails every read: the check comes before the lookup.
+			expectRefused(failingReads{k8sClient})
+		})
+
+		It("is not bound while an account that named it still protects it", func() {
+			createSecret()
+			account := accountWithToken(tokenName, ns)
+			account.Status.ProtectedTokenSecret = &corev1.SecretReference{Name: secretName, Namespace: ns}
+			Expect(k8sClient.Status().Update(ctx, account)).To(Succeed())
+			expectRefused(failingReads{k8sClient})
+		})
+
+		It("is not bound while it keeps the finalizer of an account that is gone", func() {
+			secret := createSecret()
+			secret.Finalizers = []string{tokenSecretFinalizer}
+			Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+			expectRefused(k8sClient)
+		})
+
+		It("leaves a Secret of the same name in another namespace to its Workers", func() {
+			createSecret()
+			accountWithToken(secretName, "elsewhere")
+			value, _, condErr := bindingSecret(ctx, k8sClient, ns, binding)
+			Expect(condErr).To(BeNil())
+			Expect(value).To(Equal("value"))
+		})
+
+		It("is asked for again, and nothing bound, when the accounts cannot be listed", func() {
+			createSecret()
+			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			failing := interceptor.NewClient(base, interceptor.Funcs{
+				List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+					return errors.New("no cache")
+				},
+			})
+			value, version, condErr := bindingSecret(ctx, failing, ns, binding)
+			Expect(condErr).To(Equal(&conditionError{
+				Reason: "BindingSecretNotAllowed",
+				Message: `Cannot tell whether Secret default/ws-hooks-secret for binding "API_KEY" holds a ` +
+					"CloudflareAccount's API token: no cache",
+				retry: true,
+			}))
+			Expect(value + version).To(BeEmpty())
+		})
 	})
 
 	It("follows what a Worker is made of, in a running manager", func() {

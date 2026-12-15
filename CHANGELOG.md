@@ -12,6 +12,25 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+### Security
+
+- **A `WorkerScript` can no longer bind a `CloudflareAccount`'s token Secret.** A secret binding (`secretKeyRef`)
+  could name the Secret that holds an account's API token, when both were in one namespace, and a Worker's code can
+  return what it binds: whoever might apply a WorkerScript there could read the token without permission to read the
+  Secret. kflare now refuses the binding with reason `BindingSecretNotAllowed`, without reading the Secret for it, and
+  uploads nothing: for a Secret that any account's `spec.tokenSecretRef` names, and for one that still carries
+  `kflare.dev/token-protection`. A WorkerScript that binds one reports the reason after the upgrade, and its Worker
+  stays as last uploaded, the token still bound: move the binding's value to a Secret of its own, and give a Worker
+  that calls Cloudflare's API a token of its own. A Secret that both commands list is one to change, and if you did
+  not mean a Worker to hold its token, roll the token:
+
+  ```sh
+  kubectl get workerscripts.kflare.dev -A -o json | jq -r '.items[] | .metadata.namespace as $ns
+    | .spec.bindings[]?.secretKeyRef.name // empty | "\($ns)/\(.)"' | sort -u
+  kubectl get cloudflareaccounts.kflare.dev -o json \
+    | jq -r '.items[].spec.tokenSecretRef | "\(.namespace)/\(.name)"' | sort -u
+  ```
+
 ## v0.6.4 (alpha)
 
 The fourteenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. It stops

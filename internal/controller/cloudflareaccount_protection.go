@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -188,4 +189,21 @@ func protectedSecrets(account *cloudflarev1alpha1.CloudflareAccount) []corev1.Se
 		refs = append(refs, *p)
 	}
 	return refs
+}
+
+// isTokenSecret reports whether a CloudflareAccount names the Secret ref as
+// its token Secret, or still protects it (protectedSecrets). Every
+// installation caches every account, so that holds for the accounts of other
+// installations too.
+func isTokenSecret(ctx context.Context, c client.Reader, ref corev1.SecretReference) (bool, error) {
+	accounts := &cloudflarev1alpha1.CloudflareAccountList{}
+	if err := c.List(ctx, accounts); err != nil {
+		return false, err
+	}
+	for i := range accounts.Items {
+		if slices.Contains(protectedSecrets(&accounts.Items[i]), ref) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

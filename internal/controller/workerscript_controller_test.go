@@ -412,6 +412,11 @@ var _ = Describe("WorkerScript Controller", func() {
 				createSecret(bindingSecret, map[string][]byte{"api-key": {}})
 				return baseSpec()
 			}, "BindingSecretKeyMissing"),
+			Entry("binding Secret is the account's token Secret", func() cloudflarev1alpha1.WorkerScriptSpec {
+				spec := baseSpec()
+				spec.Bindings[1].SecretKeyRef = &cloudflarev1alpha1.WorkerKeyReference{Name: apiSecretName, Key: "CF_API_TOKEN"}
+				return spec
+			}, "BindingSecretNotAllowed"),
 		)
 
 		It("does not upload again when Cloudflare still has the last upload", func() {
