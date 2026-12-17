@@ -11,8 +11,8 @@ import (
 	"errors"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
 	"github.com/cloudflare/cloudflare-go/v7/shared"
+	"github.com/cloudflare/cloudflare-go/v7/zones"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -57,11 +57,11 @@ var _ = Describe("Deletion protection for parents", func() {
 	Describe("Zone", func() {
 		const zoneName = "prot-zone"
 		zoneKey := types.NamespacedName{Name: zoneName, Namespace: ns}
-		var store *fakeCRUDStore[cf.Zone]
+		var store *fakeCRUDStore[zones.Zone]
 		var r *ZoneReconciler
 
 		BeforeEach(func() {
-			store = newFakeCRUDStore[cf.Zone](0, "")
+			store = newFakeCRUDStore[zones.Zone](0, "")
 			r = &ZoneReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
 				NewZoneAPI: func(string) (ZoneAPI, error) { return newFakeZoneAPI(store, "prot-account"), nil }}
 			create(&cloudflarev1alpha1.Zone{

@@ -10,8 +10,8 @@ import (
 	"context"
 	"maps"
 
-	cf "github.com/cloudflare/cloudflare-go"
 	"github.com/cloudflare/cloudflare-go/v7/dns"
+	"github.com/cloudflare/cloudflare-go/v7/zones"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -426,13 +426,14 @@ var _ = Describe("The fields an observed object differs in", func() {
 	It("names a zone's type, and the plan kflare would subscribe it to", func() {
 		zone := &cloudflarev1alpha1.Zone{}
 		zone.Spec.Plan = "pro"
-		Expect(zoneDifferences(zone, &cf.Zone{Type: "full", Plan: cf.ZonePlan{LegacyID: "pro"}}, nil)).To(BeEmpty())
-		Expect(zoneDifferences(zone, &cf.Zone{Type: "full", PlanPending: cf.ZonePlan{LegacyID: "pro"}}, nil)).To(
-			BeEmpty(), "a change Cloudflare has scheduled")
-		Expect(zoneDifferences(zone, &cf.Zone{Type: "partial", Plan: cf.ZonePlan{LegacyID: "free"}}, nil)).To(
-			Equal([]string{"type", "plan"}))
+		on := func(zoneType, plan, pending string) *zones.Zone {
+			z := cloudflareZone{zoneType: zoneType, plan: plan, pending: pending}.zone()
+			return &z
+		}
+		Expect(zoneDifferences(zone, on("full", "pro", ""), nil)).To(BeEmpty())
+		Expect(zoneDifferences(zone, on("full", "", "pro"), nil)).To(BeEmpty(), "a change Cloudflare has scheduled")
+		Expect(zoneDifferences(zone, on("partial", "free", ""), nil)).To(Equal([]string{"type", "plan"}))
 		zone.Spec.Plan = ""
-		Expect(zoneDifferences(zone, &cf.Zone{Type: "full", Plan: cf.ZonePlan{LegacyID: "business"}}, nil)).To(
-			BeEmpty(), "an unset plan is left to Cloudflare")
+		Expect(zoneDifferences(zone, on("full", "business", ""), nil)).To(BeEmpty(), "an unset plan is left to Cloudflare")
 	})
 })
