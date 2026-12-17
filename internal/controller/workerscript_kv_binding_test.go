@@ -10,7 +10,7 @@ import (
 	"context"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
+	"github.com/cloudflare/cloudflare-go/v7/workers"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -70,9 +70,8 @@ var _ = Describe("WorkerScript kvNamespaceRef bindings", func() {
 	}
 
 	BeforeEach(func() {
-		fake = &fakeWorkerScriptAPI{uploadResp: cf.WorkerScriptResponse{WorkerScript: cf.WorkerScript{
-			WorkerMetaData: cf.WorkerMetaData{ID: "wskv-script", ETAG: "etag", ModifiedOn: uploadedAt},
-		}}}
+		fake = &fakeWorkerScriptAPI{uploadResp: workers.ScriptUpdateResponse{
+			ID: "wskv-script", Etag: "etag", ModifiedOn: uploadedAt}}
 		r = &WorkerScriptReconciler{
 			Client: k8sClient, Scheme: k8sClient.Scheme(),
 			NewWorkerScriptAPI: func(string) (WorkerScriptAPI, error) { return fake, nil },
@@ -152,7 +151,7 @@ var _ = Describe("WorkerScript kvNamespaceRef bindings", func() {
 		_, err := reconcileWorker()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(fake.uploads).To(HaveLen(1))
-		Expect(fake.uploads[0].Bindings).To(HaveKeyWithValue("CACHE", cf.WorkerKvNamespaceBinding{NamespaceID: "kv-1"}))
+		Expect(fake.uploads[0].Bindings).To(HaveKeyWithValue("CACHE", fakeWorkerBinding{Type: "kv_namespace", NamespaceID: "kv-1"}))
 		Expect(readyReason()).To(Equal("Synced"))
 	})
 
@@ -165,7 +164,7 @@ var _ = Describe("WorkerScript kvNamespaceRef bindings", func() {
 		_, err = reconcileWorker()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(fake.uploads).To(HaveLen(2))
-		Expect(fake.uploads[1].Bindings).To(HaveKeyWithValue("CACHE", cf.WorkerKvNamespaceBinding{NamespaceID: "kv-2"}))
+		Expect(fake.uploads[1].Bindings).To(HaveKeyWithValue("CACHE", fakeWorkerBinding{Type: "kv_namespace", NamespaceID: "kv-2"}))
 	})
 
 	It("maps a KVNamespace to the WorkerScripts that bind it", func() {

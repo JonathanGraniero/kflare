@@ -1001,7 +1001,6 @@ a token Secret in a namespace where the installation may no longer use Secrets, 
   one zone's settings, and each orders only its own rules in a phase, with a Warning Event (`OtherKflareRules`) where
   their rules share one. Overlapping scopes are not detected: both installations reconcile what both select, which
   through one Cloudflare account still makes one object.
-- **One kind is pinned to the legacy SDK.** WorkerScript calls cloudflare-go v0.119, the newest of the v0 line; every
-  other kind uses the generated SDK, v7. A limitation comes from v0.119: a WorkerScript binds only R2
-  buckets in the default jurisdiction (`R2BucketJurisdictionUnsupported` otherwise): the SDK's Worker R2 binding has
-  no jurisdiction field. R2Bucket itself, generated on v7, manages buckets in any jurisdiction.
+- **No kind calls the legacy SDK.** Every kind uses the generated SDK, v7; cloudflare-go v0.119 stays a dependency until
+  #134 removes it. A WorkerScript uploads through v7's script service with a body of kflare's own
+  (`workerScriptService`): v7.16.0 sends the upload's metadata as form fields, where Cloudflare reads one part of JSON.

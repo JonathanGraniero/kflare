@@ -12,7 +12,7 @@
     && c.observedGeneration == metadata.generation
     && c.reason in ['TerminalError', 'InvalidToken', 'TokenExpired', 'TokenDisabled', 'AccountNotAllowed',
     'ZoneReferenceNotAllowed', 'NotWatched', 'SecretNamespaceNotAllowed', 'AccountMismatch',
-    'InvalidAllowedNamespaces', 'R2BucketJurisdictionUnsupported', 'BindingSecretNotAllowed',
+    'InvalidAllowedNamespaces', 'BindingSecretNotAllowed',
     'TokenKeyMissing', 'ScriptKeyMissing', 'BindingSecretKeyMissing', 'AlreadyExists', 'NotFound',
     'InvalidAdoptionPolicy', 'DriftDetected', 'ObserveNotSupported', 'InvalidManagementPolicy',
     'NameConflict', 'TitleConflict', 'PatternConflict', 'HostnameConflict', 'RulesetConflict',
