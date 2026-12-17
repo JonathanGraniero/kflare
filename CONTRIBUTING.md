@@ -72,7 +72,7 @@ subset of its OpenAPI spec: KVNamespace, D1Database, R2Bucket, WorkerRoute, Cust
 WAFCustomRule, RateLimitRule, ManagedRuleset, the five Rules kinds (TransformRule, RedirectRule, CacheRule,
 ConfigurationRule, OriginRule) and ManagedTransform. kflare-gen writes the types, the reconciler and the registration of
 Zone, TunnelConfiguration and WorkerScript too, whose fields and calls stay hand-written, in their `<kind>_extras.go`
-and `<kind>_hooks.go`, on cloudflare-go v7. What a generated
+and `<kind>_hooks.go`, all three on cloudflare-go v7. What a generated
 kind does that its entry cannot say is in its hand-written hooks, the same two files. `zz_generated.*` files say
 `DO NOT EDIT`: change the kind's entry in `generator/generator.yaml`, or the generator, and run `make codegen`.
 `make sync-spec` refreshes the OpenAPI subset; it is only needed when adding a kind or moving the SDK.
