@@ -19,16 +19,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
 	"github.com/cloudflare/cloudflare-go/v7/custom_hostnames"
 	"github.com/cloudflare/cloudflare-go/v7/d1"
+	"github.com/cloudflare/cloudflare-go/v7/dns"
+	"github.com/cloudflare/cloudflare-go/v7/kv"
 	"github.com/cloudflare/cloudflare-go/v7/managed_transforms"
 	"github.com/cloudflare/cloudflare-go/v7/r2"
+	"github.com/cloudflare/cloudflare-go/v7/rules"
 	"github.com/cloudflare/cloudflare-go/v7/rulesets"
+	"github.com/cloudflare/cloudflare-go/v7/workers"
+	"github.com/cloudflare/cloudflare-go/v7/zero_trust"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -129,25 +134,16 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 	var (
 		ctx       = context.Background()
 		k8s       client.Client
-		cfAPI     *cf.API
-		accountRC *cf.ResourceContainer
+		cfAPI     *cloudflareAPI
 		accountID string
 		zoneName  string
-		// databases is cloudflare-go v7's D1 service: v0 does not report a
-		// database's jurisdiction.
-		databases *d1.DatabaseService
-		// buckets is cloudflare-go v7's R2 bucket service: v0 reaches only the
-		// default jurisdiction, and reports no storage class.
-		buckets *r2.BucketService
-		// ruleService is cloudflare-go v7's ruleset rule service: v0's rule
-		// delete fails on the API's answer.
+		// The cloudflare-go v7 services kflare calls for the kinds the specs
+		// check field by field.
+		databases   *d1.DatabaseService
+		buckets     *r2.BucketService
 		ruleService *rulesets.RuleService
-		// transforms is cloudflare-go v7's managed transforms service, which
-		// kflare calls too.
-		transforms *managed_transforms.ManagedTransformService
-		// hostnames is cloudflare-go v7's custom hostnames service, which
-		// kflare calls too.
-		hostnames *custom_hostnames.CustomHostnameService
+		transforms  *managed_transforms.ManagedTransformService
+		hostnames   *custom_hostnames.CustomHostnameService
 		// gitops holds the health checks docs/deploy.md gives Argo CD and Flux.
 		gitops *gitopshealth.Checks
 
@@ -273,9 +269,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		k8s, err = client.New(config.GetConfigOrDie(), client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
 
-		cfAPI, err = cf.NewWithAPIToken(token)
-		Expect(err).NotTo(HaveOccurred())
-		accountRC = cf.AccountIdentifier(accountID)
+		cfAPI = newCloudflareAPI(token, accountID)
 		cfClient, err := cfpkg.New(token)
 		Expect(err).NotTo(HaveOccurred())
 		databases = d1.NewDatabaseService(cfClient.V7Options()...)
@@ -315,11 +309,11 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 
 		DeferCleanup(func() {
 			By("removing anything this run left behind in Cloudflare")
-			cleanupCloudflare(ctx, cfAPI, accountRC, resourceName(), zoneID,
+			cleanupCloudflare(ctx, cfAPI, resourceName(), zoneID,
 				[]string{recordName(), tunnelRecordName(), exampleHostname()}, routeIDs(routeID, exclusionID))
-			cleanupTunnel(ctx, cfAPI, accountRC, exampleTunnelName())
+			cleanupTunnel(ctx, cfAPI, exampleTunnelName())
 			if kvNamespaceID != "" {
-				_, err := cfAPI.DeleteWorkersKVNamespace(ctx, accountRC, kvNamespaceID)
+				err := cfAPI.deleteKVNamespace(ctx, kvNamespaceID)
 				if err != nil && !cfpkg.IsNotFound(err) {
 					GinkgoWriter.Printf("cleanup: deleting KV namespace %s: %v\n", kvNamespaceID, err)
 				}
@@ -337,7 +331,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			// 		GinkgoWriter.Printf("cleanup: deleting R2 bucket %s (%s): %v\n", resourceName(), jurisdiction, err)
 			// 	}
 			// }
-			cleanupD1Database(ctx, cfAPI, accountRC, resourceName())
+			cleanupD1Database(ctx, cfAPI, resourceName())
 			if zoneID != "" {
 				cleanupRules(ctx, cfAPI, ruleService, zoneID, customRulesPhase, ruleRef("WAFCustomRule", wafKey),
 					ruleRef("WAFCustomRule", wafSkipKey), ruleRef("WAFCustomRule", listRuleKey))
@@ -367,7 +361,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 				}
 			}
 			// After the rules: Cloudflare does not delete a list a rule uses.
-			cleanupList(ctx, cfAPI, accountRC, listName())
+			cleanupList(ctx, cfAPI, listName())
 		})
 
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e2eNamespace}}
@@ -431,10 +425,10 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Expect(k8s.Get(ctx, client.ObjectKey{Namespace: e2eNamespace, Name: "tunnel-token"}, secret)).To(Succeed())
 		Expect(secret.Data).To(HaveKey(cloudflarev1alpha1.TunnelTokenKey))
 
-		cfTunnel, err := cfAPI.GetTunnel(ctx, accountRC, tunnelID)
+		cfTunnel, err := cfAPI.tunnel(ctx, tunnelID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfTunnel.Name).To(Equal(resourceName()))
-		Expect(cfTunnel.DeletedAt).To(BeNil())
+		Expect(cfTunnel.DeletedAt).To(BeZero())
 	})
 
 	It("pushes a TunnelConfiguration's ingress rules", func() {
@@ -457,21 +451,20 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		expectReady(tunnelConfigKey, tc, func() []metav1.Condition { return tc.Status.Conditions })
 		Expect(tc.Status.CloudflareMetadata.Version).To(BeNumerically(">", 0))
 
-		cfConfig, err := cfAPI.GetTunnelConfiguration(ctx, accountRC, tunnelID)
+		cfConfig, err := cfAPI.tunnelConfiguration(ctx, tunnelID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfConfig.Config.Ingress).To(HaveLen(2))
 		Expect(cfConfig.Config.Ingress[0].Hostname).To(Equal(hostname))
-		Expect(cfConfig.Config.Ingress[0].OriginRequest).NotTo(BeNil())
-		Expect(cfConfig.Config.Ingress[0].OriginRequest.ConnectTimeout).NotTo(BeNil())
-		Expect(cfConfig.Config.Ingress[0].OriginRequest.ConnectTimeout.Duration).To(Equal(10 * time.Second))
+		// In seconds.
+		Expect(cfConfig.Config.Ingress[0].OriginRequest.ConnectTimeout).To(Equal(int64(10)))
 		Expect(cfConfig.Config.Ingress[1].Service).To(Equal("http_status:404"))
 
 		By("re-triggering the reconcile and checking the configuration is not written to again")
 		patch := client.MergeFrom(tc.DeepCopy())
 		tc.SetAnnotations(map[string]string{"e2e.kflare.dev/touched": time.Now().Format(time.RFC3339)})
 		Expect(k8s.Patch(ctx, tc, patch)).To(Succeed())
-		Consistently(func(g Gomega) int {
-			current, err := cfAPI.GetTunnelConfiguration(ctx, accountRC, tunnelID)
+		Consistently(func(g Gomega) int64 {
+			current, err := cfAPI.tunnelConfiguration(ctx, tunnelID)
 			g.Expect(err).NotTo(HaveOccurred())
 			return current.Version
 		}, 15*time.Second, 3*time.Second).Should(Equal(cfConfig.Version))
@@ -489,7 +482,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		expectReady(kvKey, kv, func() []metav1.Condition { return kv.Status.Conditions })
 		kvNamespaceID = kv.Status.CloudflareMetadata.NamespaceID
 
-		Expect(kvNamespaces(ctx, cfAPI, accountRC)).To(HaveKeyWithValue(kvNamespaceID, resourceName()))
+		Expect(kvNamespaces(ctx, cfAPI)).To(HaveKeyWithValue(kvNamespaceID, resourceName()))
 
 		By("changing the title, which renames the namespace and keeps its ID")
 		patch := client.MergeFrom(kv.DeepCopy())
@@ -503,7 +496,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			g.Expect(ready.Status).To(Equal(metav1.ConditionTrue), "%s: %s", ready.Reason, ready.Message)
 		}, e2eTimeout, e2ePoll).Should(Succeed())
 		Expect(kv.Status.CloudflareMetadata.NamespaceID).To(Equal(kvNamespaceID))
-		Expect(kvNamespaces(ctx, cfAPI, accountRC)).To(HaveKeyWithValue(kvNamespaceID, resourceName()+"-renamed"))
+		Expect(kvNamespaces(ctx, cfAPI)).To(HaveKeyWithValue(kvNamespaceID, resourceName()+"-renamed"))
 	})
 
 	It("creates an R2Bucket, changes its storage class in place, and keeps a bucket of its name in the EU "+
@@ -611,14 +604,14 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		expectNotReady(d1Key, db, func() []metav1.Condition { return db.Status.Conditions }, "AlreadyExists",
 			gitopshealth.ArgoCDDegraded, gitopshealth.FluxFailed)
 		Expect(db.Labels).NotTo(HaveKey(cloudflarev1alpha1.D1DatabaseIDLabel))
-		Expect(d1DatabaseIDs(ctx, cfAPI, accountRC, resourceName())).To(ConsistOf(databaseID))
+		Expect(d1DatabaseIDs(ctx, cfAPI, resourceName())).To(ConsistOf(databaseID))
 
 		By("setting the adopt policy, which adopts the database through the list")
 		annotate(db, map[string]string{reconciler.AdoptionPolicyAnnotation: reconciler.AdoptionPolicyAdopt})
 		expectReady(d1Key, db, func() []metav1.Condition { return db.Status.Conditions })
 		Expect(db.Status.CloudflareMetadata.DatabaseID).To(Equal(databaseID), "a new database was created")
 		Expect(db.Annotations).To(HaveKeyWithValue(reconciler.AdoptedAnnotation, "true"))
-		Expect(d1DatabaseIDs(ctx, cfAPI, accountRC, resourceName())).To(ConsistOf(databaseID))
+		Expect(d1DatabaseIDs(ctx, cfAPI, resourceName())).To(ConsistOf(databaseID))
 
 		By("deleting the D1Database that adopted it, without a deletion policy, which keeps the database")
 		Expect(k8s.Delete(ctx, db)).To(Succeed())
@@ -661,12 +654,24 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		expectReady(workerKey, worker, func() []metav1.Condition { return worker.Status.Conditions })
 		Expect(worker.Status.CloudflareMetadata.ModifiedOn).NotTo(BeEmpty())
 
-		Expect(workerNames(ctx, cfAPI, accountRC)).To(ContainElement(resourceName()))
-		bindings, err := cfAPI.ListWorkerBindings(ctx, accountRC, cf.ListWorkerBindingsParams{ScriptName: resourceName()})
+		Expect(workerNames(ctx, cfAPI)).To(ContainElement(resourceName()))
+		var params workers.ScriptScriptAndVersionSettingGetParams
+		params.AccountID.Value, params.AccountID.Present = accountID, true
+		settings, err := cfAPI.scriptSettings.Get(ctx, resourceName(), params)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(bindings.BindingList).To(ContainElements(
-			cf.WorkerBindingListItem{Name: "CACHE", Binding: cf.WorkerKvNamespaceBinding{NamespaceID: kvNamespaceID}},
-			// cf.WorkerBindingListItem{Name: "ASSETS", Binding: cf.WorkerR2BucketBinding{BucketName: resourceName()}},
+		type binding struct {
+			Name        string `json:"name"`
+			Type        string `json:"type"`
+			NamespaceID string `json:"namespace_id"`
+			BucketName  string `json:"bucket_name"`
+		}
+		var stored struct {
+			Bindings []binding `json:"bindings"`
+		}
+		Expect(json.Unmarshal([]byte(settings.JSON.RawJSON()), &stored)).To(Succeed())
+		Expect(stored.Bindings).To(ContainElements(
+			binding{Name: "CACHE", Type: "kv_namespace", NamespaceID: kvNamespaceID},
+			// binding{Name: "ASSETS", Type: "r2_bucket", BucketName: resourceName()},
 		))
 	})
 
@@ -725,10 +730,10 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		expectReady(recordKey, record, func() []metav1.Condition { return record.Status.Conditions })
 		recordID = record.Status.CloudflareMetadata.RecordID
 
-		cfRecord, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), recordID)
+		cfRecord, err := cfAPI.record(ctx, zoneID, recordID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfRecord.Content).To(Equal("192.0.2.10"))
-		Expect(cfRecord.TTL).To(Equal(1))
+		Expect(cfRecord.TTL).To(BeEquivalentTo(1))
 
 		By("re-triggering the reconcile and checking Cloudflare is not written to again")
 		modifiedOn := cfRecord.ModifiedOn
@@ -736,7 +741,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		record.Annotations = map[string]string{"e2e.kflare.dev/touched": time.Now().Format(time.RFC3339)}
 		Expect(k8s.Patch(ctx, record, patch)).To(Succeed())
 		Consistently(func(g Gomega) {
-			current, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), recordID)
+			current, err := cfAPI.record(ctx, zoneID, recordID)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(current.ModifiedOn).To(Equal(modifiedOn))
 		}, 15*time.Second, 3*time.Second).Should(Succeed())
@@ -752,8 +757,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			defer GinkgoRecover()
 			defer close(stopped)
 			for {
-				found, _, err := cfAPI.ListDNSRecords(ctx, cf.ZoneIdentifier(zoneID), cf.ListDNSRecordsParams{
-					Name: recordName()})
+				found, err := cfAPI.recordsNamed(ctx, zoneID, recordName())
 				polls.Add(1)
 				if err != nil || len(found) != 1 || found[0].ID != recordID {
 					GinkgoWriter.Printf("rename: the zone listed %d records for %s (%v)\n", len(found), recordName(), err)
@@ -848,7 +852,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		// another comment, and only observes it.
 		managed := &cloudflarev1alpha1.DNSRecord{}
 		Expect(k8s.Get(ctx, recordKey, managed)).To(Succeed())
-		before, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), recordID)
+		before, err := cfAPI.record(ctx, zoneID, recordID)
 		Expect(err).NotTo(HaveOccurred())
 
 		observedKey := client.ObjectKey{Namespace: e2eNamespace, Name: "record-observed"}
@@ -881,7 +885,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Eventually(func() bool {
 			return apierrors.IsNotFound(k8s.Get(ctx, observedKey, &cloudflarev1alpha1.DNSRecord{}))
 		}, e2eTimeout, e2ePoll).Should(BeTrue())
-		after, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), recordID)
+		after, err := cfAPI.record(ctx, zoneID, recordID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(after.ModifiedOn).To(Equal(before.ModifiedOn), "Cloudflare kept the record unchanged")
 		Expect(after.Comment).To(Equal(before.Comment))
@@ -910,15 +914,15 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		expectReady(tunnelRecordKey, record, func() []metav1.Condition { return record.Status.Conditions })
 		tunnelRecordID = record.Status.CloudflareMetadata.RecordID
 
-		cfRecord, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), tunnelRecordID)
+		cfRecord, err := cfAPI.record(ctx, zoneID, tunnelRecordID)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(cfRecord.Type).To(Equal("CNAME"))
+		Expect(cfRecord.Type).To(BeEquivalentTo("CNAME"))
 		Expect(cfRecord.Content).To(Equal(hostname(tunnelID)))
-		Expect(cfRecord.Proxied).To(Equal(new(true)))
-		Expect(cfRecord.TTL).To(Equal(1))
+		Expect(cfRecord.Proxied).To(BeTrue())
+		Expect(cfRecord.TTL).To(BeEquivalentTo(1))
 
 		By("deleting the tunnel outside kflare, which the Tunnel recreates with a new ID")
-		Expect(cfAPI.DeleteTunnel(ctx, accountRC, tunnelID)).To(Succeed())
+		Expect(cfAPI.deleteTunnel(ctx, tunnelID)).To(Succeed())
 		tunnel := &cloudflarev1alpha1.Tunnel{}
 		Expect(k8s.Get(ctx, tunnelKey, tunnel)).To(Succeed())
 		annotate(tunnel, map[string]string{"e2e.kflare.dev/touched": time.Now().Format(time.RFC3339Nano)})
@@ -931,13 +935,13 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 
 		By("checking the record points at the new tunnel, still the same record, and the configuration follows too")
 		Eventually(func(g Gomega) {
-			current, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), tunnelRecordID)
+			current, err := cfAPI.record(ctx, zoneID, tunnelRecordID)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(current.Content).To(Equal(hostname(tunnelID)))
-			g.Expect(current.Proxied).To(Equal(new(true)))
+			g.Expect(current.Proxied).To(BeTrue())
 		}, e2eTimeout, e2ePoll).Should(Succeed())
 		Eventually(func(g Gomega) {
-			cfConfig, err := cfAPI.GetTunnelConfiguration(ctx, accountRC, tunnelID)
+			cfConfig, err := cfAPI.tunnelConfiguration(ctx, tunnelID)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(cfConfig.Config.Ingress).To(HaveLen(2))
 		}, e2eTimeout, e2ePoll).Should(Succeed())
@@ -951,7 +955,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		// record the first ones manage, and only observe them. The record finds
 		// its tunnel through the observed Tunnel.
 		observe := map[string]string{"kflare.dev/management-policy": "observe"}
-		recordBefore, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), tunnelRecordID)
+		recordBefore, err := cfAPI.record(ctx, zoneID, tunnelRecordID)
 		Expect(err).NotTo(HaveOccurred())
 
 		managedTunnel := &cloudflarev1alpha1.Tunnel{}
@@ -986,10 +990,10 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 				return apierrors.IsNotFound(k8s.Get(ctx, client.ObjectKeyFromObject(observed), observed))
 			}, e2eTimeout, e2ePoll).Should(BeTrue())
 		}
-		recordAfter, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), tunnelRecordID)
+		recordAfter, err := cfAPI.record(ctx, zoneID, tunnelRecordID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(recordAfter.ModifiedOn).To(Equal(recordBefore.ModifiedOn), "Cloudflare kept the record unchanged")
-		cfTunnel, err := cfAPI.GetTunnel(ctx, accountRC, tunnelID)
+		cfTunnel, err := cfAPI.tunnel(ctx, tunnelID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfTunnel.DeletedAt).To(BeNil(), "the tunnel is still there")
 		Expect(apierrors.IsNotFound(k8s.Get(ctx, client.ObjectKey{Namespace: e2eNamespace, Name: "tunnel-observed-token"},
@@ -1033,13 +1037,13 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		expectReady(key("hello"), record, func() []metav1.Condition { return record.Status.Conditions })
 		exampleTunnelID := tunnel.Status.CloudflareMetadata.TunnelID
 		exampleRecordID := record.Status.CloudflareMetadata.RecordID
-		cfRecord, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), exampleRecordID)
+		cfRecord, err := cfAPI.record(ctx, zoneID, exampleRecordID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfRecord.Content).To(Equal(exampleTunnelID + ".cfargotunnel.com"))
-		Expect(cfRecord.Proxied).To(Equal(new(true)))
+		Expect(cfRecord.Proxied).To(BeTrue())
 
 		By("requesting https://" + exampleHostname() + " until cloudflared has connected the tunnel")
-		zone, err := cfAPI.ZoneDetails(ctx, zoneID)
+		zone, err := cfAPI.zone(ctx, zoneID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(zone.NameServers).NotTo(BeEmpty())
 		httpClient := authoritativeClient(zone.NameServers[0])
@@ -1061,15 +1065,15 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Eventually(func() bool {
 			return apierrors.IsNotFound(k8s.Get(ctx, client.ObjectKey{Name: exampleNamespace()}, &corev1.Namespace{}))
 		}, 2*e2eTimeout, e2ePoll).Should(BeTrue(), "the example's namespace was not deleted")
-		_, err = cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), exampleRecordID)
+		_, err = cfAPI.record(ctx, zoneID, exampleRecordID)
 		Expect(cfpkg.IsNotFound(err)).To(BeTrue(), "the example's record was not deleted: %v", err)
-		cfTunnel, err := cfAPI.GetTunnel(ctx, accountRC, exampleTunnelID)
+		cfTunnel, err := cfAPI.tunnel(ctx, exampleTunnelID)
 		if err == nil {
-			Expect(cfTunnel.DeletedAt).NotTo(BeNil(), "the example's tunnel was not deleted")
+			Expect(cfTunnel.DeletedAt).NotTo(BeZero(), "the example's tunnel was not deleted")
 		} else {
 			Expect(cfpkg.IsNotFound(err)).To(BeTrue(), "unexpected error: %v", err)
 		}
-		_, err = cfAPI.ZoneDetails(ctx, zoneID)
+		_, err = cfAPI.zone(ctx, zoneID)
 		Expect(err).NotTo(HaveOccurred(), "the adopted zone must still exist")
 	})
 
@@ -1080,8 +1084,8 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		teamNamespace := resourceName() + "-team"
 		allowedName := resourceName() + "-team." + zoneName
 		refusedName := resourceName() + "-team-refused." + zoneName
-		recordsNamed := func(name string) []cf.DNSRecord {
-			records, _, err := cfAPI.ListDNSRecords(ctx, cf.ZoneIdentifier(zoneID), cf.ListDNSRecordsParams{Name: name})
+		recordsNamed := func(name string) []dns.RecordResponse {
+			records, err := cfAPI.recordsNamed(ctx, zoneID, name)
 			Expect(err).NotTo(HaveOccurred())
 			return records
 		}
@@ -1102,7 +1106,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			allow(nil)
 			for _, name := range []string{allowedName, refusedName} {
 				for _, record := range recordsNamed(name) {
-					_ = cfAPI.DeleteDNSRecord(ctx, cf.ZoneIdentifier(zoneID), record.ID)
+					_ = cfAPI.deleteRecord(ctx, zoneID, record.ID)
 				}
 			}
 		})
@@ -1133,7 +1137,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		expectReady(client.ObjectKeyFromObject(allowed), allowed,
 			func() []metav1.Condition { return allowed.Status.Conditions })
 		Expect(allowed.Status.CloudflareMetadata.ZoneID).To(Equal(zoneID))
-		cfRecord, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), allowed.Status.CloudflareMetadata.RecordID)
+		cfRecord, err := cfAPI.record(ctx, zoneID, allowed.Status.CloudflareMetadata.RecordID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfRecord.Name).To(Equal(allowedName))
 		Expect(cfRecord.Content).To(Equal("192.0.2.11"))
@@ -1186,13 +1190,13 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		routeID = route.Status.CloudflareMetadata.RouteID
 		exclusionID = exclusion.Status.CloudflareMetadata.RouteID
 
-		cfRoute, err := cfAPI.GetWorkerRoute(ctx, cf.ZoneIdentifier(zoneID), routeID)
+		cfRoute, err := cfAPI.route(ctx, zoneID, routeID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfRoute.Pattern).To(Equal(pattern))
-		Expect(cfRoute.ScriptName).To(Equal(resourceName()))
-		cfExclusion, err := cfAPI.GetWorkerRoute(ctx, cf.ZoneIdentifier(zoneID), exclusionID)
+		Expect(cfRoute.Script).To(Equal(resourceName()))
+		cfExclusion, err := cfAPI.route(ctx, zoneID, exclusionID)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(cfExclusion.ScriptName).To(BeEmpty())
+		Expect(cfExclusion.Script).To(BeEmpty())
 		Expect(route.Status.CloudflareMetadata.ZoneID).To(Equal(zoneID))
 		Expect(route.Status.CloudflareMetadata.Script).To(Equal(resourceName()))
 
@@ -1211,9 +1215,9 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			}, e2eTimeout, e2ePoll).Should(Succeed())
 			Expect(exclusion.Status.CloudflareMetadata.RouteID).To(Equal(exclusionID), "the route changed in place")
 			Expect(exclusion.Status.CloudflareMetadata.Script).To(Equal(script))
-			cfExclusion, err := cfAPI.GetWorkerRoute(ctx, cf.ZoneIdentifier(zoneID), exclusionID)
+			cfExclusion, err := cfAPI.route(ctx, zoneID, exclusionID)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(cfExclusion.ScriptName).To(Equal(script))
+			Expect(cfExclusion.Script).To(Equal(script))
 		}
 		By("running the Worker for the sub-path")
 		setWorker(&corev1.LocalObjectReference{Name: workerKey.Name}, resourceName())
@@ -1387,7 +1391,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Expect(blockRule.Description).To(Equal(block.Spec.Description))
 		skipRule := rules[slices.Index(refs, skipRef)]
 		Expect(skipRule.ID).To(Equal(skip.Status.CloudflareMetadata.RuleID))
-		Expect(skipRule.Logging).To(Equal(&cf.RulesetRuleLogging{Enabled: new(false)}))
+		Expect(skipRule.Logging).To(MatchJSON(`{"enabled":false}`))
 		Expect(rawActionParameters(ctx, cfAPI, zoneID, customRulesPhase, skipRef)).To(MatchJSON(
 			`{"ruleset":"current","phases":["http_ratelimit","http_request_sbfm"],"products":["bic","waf"]}`))
 
@@ -1403,7 +1407,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			g.Expect(ok).To(BeTrue(), "Cloudflare has no rule with ref %s", skipRef)
 			g.Expect(updated.ID).To(Equal(skipRule.ID))
 			// Cloudflare logs a skip rule's matches unless told otherwise.
-			g.Expect(updated.Logging).To(Equal(&cf.RulesetRuleLogging{Enabled: new(true)}))
+			g.Expect(updated.Logging).To(MatchJSON(`{"enabled":true}`))
 			g.Expect(rawActionParameters(ctx, cfAPI, zoneID, customRulesPhase, skipRef)).To(MatchJSON(
 				`{"phase":"current","products":["securityLevel"]}`))
 		}, e2eTimeout, e2ePoll).Should(Succeed())
@@ -1448,14 +1452,10 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Expect(cfRule.Action).To(Equal("block"))
 		Expect(cfRule.Expression).To(Equal(rule.Spec.Expression))
 		Expect(cfRule.Description).To(Equal(rule.Spec.Description))
-		Expect(cfRule.RateLimit).To(Equal(&cf.RulesetRuleRateLimit{
-			Characteristics: []string{"cf.colo.id", "ip.src"}, Period: 10, RequestsPerPeriod: 50, MitigationTimeout: 10,
-			RequestsToOrigin: true,
-		}))
-		Expect(cfRule.ActionParameters).NotTo(BeNil())
-		Expect(cfRule.ActionParameters.Response).To(Equal(&cf.RulesetRuleActionParametersBlockResponse{
-			StatusCode: 429, ContentType: "application/json", Content: `{"error":"rate limited"}`,
-		}))
+		Expect(cfRule.Ratelimit).To(MatchJSON(`{"characteristics":["cf.colo.id","ip.src"],"period":10,
+			"requests_per_period":50,"mitigation_timeout":10,"requests_to_origin":true}`))
+		Expect(jsonAt(cfRule.ActionParameters, "response")).To(MatchJSON(
+			`{"status_code":429,"content_type":"application/json","content":"{\"error\":\"rate limited\"}"}`))
 
 		By("raising the limit and counting cached requests too, which updates the rule in place")
 		patch := client.MergeFrom(rule.DeepCopy())
@@ -1466,10 +1466,8 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			updated, ok := ruleByRef(phaseRules(ctx, cfAPI, zoneID, rateLimitPhase), ref)
 			g.Expect(ok).To(BeTrue(), "Cloudflare has no rule with ref %s", ref)
 			g.Expect(updated.ID).To(Equal(cfRule.ID))
-			g.Expect(updated.RateLimit).To(Equal(&cf.RulesetRuleRateLimit{
-				Characteristics: []string{"cf.colo.id", "ip.src"}, Period: 10, RequestsPerPeriod: 100,
-				MitigationTimeout: 10,
-			}))
+			g.Expect(updated.Ratelimit).To(MatchJSON(`{"characteristics":["cf.colo.id","ip.src"],"period":10,
+				"requests_per_period":100,"mitigation_timeout":10}`))
 		}, e2eTimeout, e2ePoll).Should(Succeed())
 
 		// Cloudflare stores requests_to_origin false as absent: a rule that
@@ -1515,7 +1513,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		}
 		phases := map[string]string{"urlRewrite": urlRewritePhase, "requestHeaders": requestHeadersPhase,
 			"responseHeaders": responseHeadersPhase}
-		cfRules := map[string]cf.RulesetRule{}
+		cfRules := map[string]storedRule{}
 		for _, rule := range []*cloudflarev1alpha1.TransformRule{urlRewrite, requestHeaders, responseHeaders} {
 			key := client.ObjectKeyFromObject(rule)
 			expectReady(key, rule, func() []metav1.Condition { return rule.Status.Conditions })
@@ -1530,19 +1528,14 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			Expect(cfRule.ActionParameters).NotTo(BeNil())
 			cfRules[rule.Spec.Type] = cfRule
 		}
-		Expect(cfRules["urlRewrite"].ActionParameters.URI).To(Equal(&cf.RulesetRuleActionParametersURI{
-			Path:  &cf.RulesetRuleActionParametersURIPath{Value: path + "/rewritten"},
-			Query: &cf.RulesetRuleActionParametersURIQuery{Value: new("")},
-		}))
-		type headers = map[string]cf.RulesetRuleActionParametersHTTPHeader
-		Expect(cfRules["requestHeaders"].ActionParameters.Headers).To(Equal(headers{
-			"x-kflare-e2e":         {Operation: "set", Expression: "ip.src.country"},
-			"x-kflare-e2e-removed": {Operation: "remove"},
-		}))
-		Expect(cfRules["responseHeaders"].ActionParameters.Headers).To(Equal(headers{
-			"x-kflare-e2e":    {Operation: "add", Value: run},
-			"x-frame-options": {Operation: "set", Value: "DENY"},
-		}))
+		Expect(jsonAt(cfRules["urlRewrite"].ActionParameters, "uri")).To(MatchJSON(
+			`{"path":{"value":"` + path + `/rewritten"},"query":{"value":""}}`))
+		Expect(jsonAt(cfRules["requestHeaders"].ActionParameters, "headers")).To(MatchJSON(`{
+			"x-kflare-e2e":{"operation":"set","expression":"ip.src.country"},
+			"x-kflare-e2e-removed":{"operation":"remove"}}`))
+		Expect(jsonAt(cfRules["responseHeaders"].ActionParameters, "headers")).To(MatchJSON(`{
+			"x-kflare-e2e":{"operation":"add","value":"` + run + `"},
+			"x-frame-options":{"operation":"set","value":"DENY"}}`))
 
 		By("changing a response header's value, which updates the rule in place")
 		patch := client.MergeFrom(responseHeaders.DeepCopy())
@@ -1553,7 +1546,8 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			updated, ok := ruleByRef(phaseRules(ctx, cfAPI, zoneID, responseHeadersPhase), ref)
 			g.Expect(ok).To(BeTrue(), "Cloudflare has no rule with ref %s", ref)
 			g.Expect(updated.ID).To(Equal(cfRules["responseHeaders"].ID))
-			g.Expect(updated.ActionParameters.Headers["x-kflare-e2e"].Value).To(Equal(run + "-changed"))
+			g.Expect(jsonAt(updated.ActionParameters, "headers", "x-kflare-e2e", "value")).To(
+				MatchJSON(`"` + run + `-changed"`))
 		}, e2eTimeout, e2ePoll).Should(Succeed())
 
 		for _, rule := range []*cloudflarev1alpha1.TransformRule{urlRewrite, requestHeaders, responseHeaders} {
@@ -1595,11 +1589,8 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Expect(cfRule.Description).To(Equal(redirect.Spec.Description))
 		Expect(cfRule.ActionParameters).NotTo(BeNil())
 		target := redirect.Spec.FromValue.TargetURL.Expression
-		Expect(cfRule.ActionParameters.FromValue).To(Equal(&cf.RulesetRuleActionParametersFromValue{
-			StatusCode:          302,
-			TargetURL:           cf.RulesetRuleActionParametersTargetURL{Expression: target},
-			PreserveQueryString: new(true),
-		}))
+		Expect(jsonAt(cfRule.ActionParameters, "from_value")).To(MatchJSON(`{"status_code":302,
+			"target_url":{"expression":` + strconv.Quote(target) + `},"preserve_query_string":true}`))
 
 		By("switching to a static URL and a permanent redirect, which updates the rule in place")
 		moved := "https://" + zoneName + path + "/moved"
@@ -1611,11 +1602,8 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			updated, ok := ruleByRef(phaseRules(ctx, cfAPI, zoneID, redirectPhase), ref)
 			g.Expect(ok).To(BeTrue(), "Cloudflare has no rule with ref %s", ref)
 			g.Expect(updated.ID).To(Equal(cfRule.ID))
-			g.Expect(updated.ActionParameters.FromValue).To(Equal(&cf.RulesetRuleActionParametersFromValue{
-				StatusCode:          308,
-				TargetURL:           cf.RulesetRuleActionParametersTargetURL{Value: moved},
-				PreserveQueryString: new(true),
-			}))
+			g.Expect(jsonAt(updated.ActionParameters, "from_value")).To(MatchJSON(`{"status_code":308,
+				"target_url":{"value":"` + moved + `"},"preserve_query_string":true}`))
 		}, e2eTimeout, e2ePoll).Should(Succeed())
 
 		expectIdle(ctx, k8s, cfAPI, zoneID, redirectPhase, redirect)
@@ -1864,16 +1852,12 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Expect(cfRule.Expression).To(Equal("true"))
 		Expect(cfRule.Description).To(Equal(deployment.Spec.Description))
 		Expect(cfRule.ActionParameters).NotTo(BeNil())
-		Expect(cfRule.ActionParameters.ID).To(Equal(freeManagedRulesetID))
-		Expect(cfRule.ActionParameters.Version).To(Equal(new("latest")))
+		Expect(jsonAt(cfRule.ActionParameters, "id")).To(MatchJSON(`"` + freeManagedRulesetID + `"`))
+		Expect(jsonAt(cfRule.ActionParameters, "version")).To(MatchJSON(`"latest"`))
 		// Cloudflare keeps the overrides in the order they are sent, the
 		// spec's.
-		Expect(cfRule.ActionParameters.Overrides).To(Equal(&cf.RulesetRuleActionParametersOverrides{
-			Categories: []cf.RulesetRuleActionParametersCategories{
-				{Category: "wordpress", Action: "log"},
-				{Category: "log4j", Action: "managed_challenge"},
-			},
-		}))
+		Expect(jsonAt(cfRule.ActionParameters, "overrides")).To(MatchJSON(`{"categories":[
+			{"category":"wordpress","action":"log"},{"category":"log4j","action":"managed_challenge"}]}`))
 
 		By("turning a rule off, which updates the deployment in place")
 		patch := client.MergeFrom(deployment.DeepCopy())
@@ -1885,9 +1869,8 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			updated, ok := ruleByRef(phaseRules(ctx, cfAPI, zoneID, managedPhase), ref)
 			g.Expect(ok).To(BeTrue(), "Cloudflare has no rule with ref %s", ref)
 			g.Expect(updated.ID).To(Equal(cfRule.ID))
-			g.Expect(updated.ActionParameters.Overrides.Rules).To(Equal([]cf.RulesetRuleActionParametersRules{
-				{ID: "9f7e454e4cad45abbcc40696037f70df", Enabled: new(false)},
-			}))
+			g.Expect(jsonAt(updated.ActionParameters, "overrides", "rules")).To(MatchJSON(
+				`[{"id":"9f7e454e4cad45abbcc40696037f70df","enabled":false}]`))
 		}, e2eTimeout, e2ePoll).Should(Succeed())
 
 		expectIdle(ctx, k8s, cfAPI, zoneID, managedPhase, deployment)
@@ -1938,12 +1921,12 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		listID = list.Status.CloudflareMetadata.ListID
 		Expect(list.Labels).To(HaveKeyWithValue(cloudflarev1alpha1.IPListIDLabel, listID))
 		Expect(list.Status.CloudflareMetadata.NumItems).To(BeEquivalentTo(3))
-		cfList, err := cfAPI.GetList(ctx, accountRC, listID)
+		cfList, err := cfAPI.list(ctx, listID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfList.Name).To(Equal(listName()))
-		Expect(cfList.Kind).To(Equal(cf.ListTypeIP))
+		Expect(cfList.Kind).To(Equal(rules.ListGetResponseKindIP))
 		Expect(cfList.Description).To(Equal(list.Spec.Description))
-		Expect(listItems(ctx, cfAPI, accountRC, listID)).To(
+		Expect(listItems(ctx, cfAPI, listID)).To(
 			ConsistOf("192.0.2.1 documentation address", "198.51.100.0/24", "2001:db8::/48"))
 
 		if rule != nil {
@@ -1969,11 +1952,11 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			g.Expect(ready.Status).To(Equal(metav1.ConditionTrue), "%s: %s", ready.Reason, ready.Message)
 		}, e2eTimeout, e2ePoll).Should(Succeed())
 		Expect(list.Status.CloudflareMetadata.ListID).To(Equal(listID))
-		Expect(listItems(ctx, cfAPI, accountRC, listID)).To(ConsistOf("192.0.2.1 front door", "203.0.113.7"))
+		Expect(listItems(ctx, cfAPI, listID)).To(ConsistOf("192.0.2.1 front door", "203.0.113.7"))
 
 		By("re-triggering the reconcile and checking the list is not written to again")
-		modified := func() *time.Time {
-			current, err := cfAPI.GetList(ctx, accountRC, listID)
+		modified := func() string {
+			current, err := cfAPI.list(ctx, listID)
 			Expect(err).NotTo(HaveOccurred())
 			return current.ModifiedOn
 		}
@@ -2030,14 +2013,14 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		}
 
 		By("checking Cloudflare")
-		cfTunnel, err := cfAPI.GetTunnel(ctx, accountRC, tunnelID)
+		cfTunnel, err := cfAPI.tunnel(ctx, tunnelID)
 		if err == nil {
-			Expect(cfTunnel.DeletedAt).NotTo(BeNil(), "tunnel was not deleted")
+			Expect(cfTunnel.DeletedAt).NotTo(BeZero(), "tunnel was not deleted")
 		} else {
 			Expect(cfpkg.IsNotFound(err)).To(BeTrue(), "unexpected error: %v", err)
 		}
-		Expect(workerNames(ctx, cfAPI, accountRC)).NotTo(ContainElement(resourceName()))
-		Expect(kvNamespaces(ctx, cfAPI, accountRC)).NotTo(HaveKey(kvNamespaceID))
+		Expect(workerNames(ctx, cfAPI)).NotTo(ContainElement(resourceName()))
+		Expect(kvNamespaces(ctx, cfAPI)).NotTo(HaveKey(kvNamespaceID))
 		// R2 is off: uncomment once it is paid for again.
 		// for _, jurisdiction := range []r2.BucketGetParamsCfR2Jurisdiction{
 		// 	r2.BucketGetParamsCfR2JurisdictionDefault, r2.BucketGetParamsCfR2JurisdictionEu,
@@ -2045,18 +2028,18 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		// 	_, err = getBucket(jurisdiction)
 		// 	Expect(cfpkg.IsNotFound(err)).To(BeTrue(), "the %s bucket was not deleted: %v", jurisdiction, err)
 		// }
-		Expect(d1DatabaseIDs(ctx, cfAPI, accountRC, resourceName())).To(BeEmpty(), "the D1 database was not deleted")
+		Expect(d1DatabaseIDs(ctx, cfAPI, resourceName())).To(BeEmpty(), "the D1 database was not deleted")
 		if listID != "" {
-			_, err = cfAPI.GetList(ctx, accountRC, listID)
+			_, err = cfAPI.list(ctx, listID)
 			Expect(cfpkg.IsNotFound(err)).To(BeTrue(), "IP list was not deleted: %v", err)
 		}
 		if zoneName != "" {
 			for _, id := range []string{recordID, tunnelRecordID} {
-				_, err := cfAPI.GetDNSRecord(ctx, cf.ZoneIdentifier(zoneID), id)
+				_, err := cfAPI.record(ctx, zoneID, id)
 				Expect(cfpkg.IsNotFound(err)).To(BeTrue(), "record %s was not deleted: %v", id, err)
 			}
 			for _, id := range routeIDs(routeID, exclusionID) {
-				_, err = cfAPI.GetWorkerRoute(ctx, cf.ZoneIdentifier(zoneID), id)
+				_, err = cfAPI.route(ctx, zoneID, id)
 				Expect(cfpkg.IsNotFound(err)).To(BeTrue(), "route %s was not deleted: %v", id, err)
 			}
 			for _, rule := range phaseRules(ctx, cfAPI, zoneID, customRulesPhase) {
@@ -2080,48 +2063,61 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			_, ok = ruleByRef(phaseRules(ctx, cfAPI, zoneID, originPhase), ruleRef("OriginRule", originKey))
 			Expect(ok).To(BeFalse(), "the origin rule was not deleted")
 			Expect(enabledTransforms(ctx, transforms, zoneID)).To(BeEmpty(), "the managed transforms were not turned off")
-			_, err = cfAPI.GetEntrypointRuleset(ctx, cf.ZoneIdentifier(zoneID), managedPhase)
+			_, err = cfAPI.entrypoint(ctx, zoneID, managedPhase)
 			Expect(cfpkg.IsNotFound(err)).To(BeTrue(),
 				"the managed phase's emptied entry point was not deleted, which leaves Cloudflare's default off: %v", err)
-			_, err = cfAPI.ZoneDetails(ctx, zoneID)
+			_, err = cfAPI.zone(ctx, zoneID)
 			Expect(err).NotTo(HaveOccurred(), "the retained zone must still exist")
 		}
 	})
 })
 
 // kvNamespaces maps the account's KV namespace IDs to their titles.
-func kvNamespaces(ctx context.Context, api *cf.API, rc *cf.ResourceContainer) map[string]string {
-	namespaces, _, err := api.ListWorkersKVNamespaces(ctx, rc, cf.ListWorkersKVNamespacesParams{})
-	Expect(err).NotTo(HaveOccurred())
-	out := make(map[string]string, len(namespaces))
-	for _, ns := range namespaces {
-		out[ns.ID] = ns.Title
+func kvNamespaces(ctx context.Context, api *cloudflareAPI) map[string]string {
+	var params kv.NamespaceListParams
+	params.AccountID.Value, params.AccountID.Present = api.accountID, true
+	out := map[string]string{}
+	pages := api.kvNamespaces.ListAutoPaging(ctx, params)
+	for pages.Next() {
+		out[pages.Current().ID] = pages.Current().Title
 	}
+	Expect(pages.Err()).NotTo(HaveOccurred())
 	return out
 }
 
 // d1DatabaseIDs returns the IDs of the account's D1 databases named name.
-func d1DatabaseIDs(ctx context.Context, api *cf.API, rc *cf.ResourceContainer, name string) []string {
-	databases, _, err := api.ListD1Databases(ctx, rc, cf.ListD1DatabasesParams{Name: name})
+func d1DatabaseIDs(ctx context.Context, api *cloudflareAPI, name string) []string {
+	ids, err := d1DatabasesNamed(ctx, api, name)
 	Expect(err).NotTo(HaveOccurred())
-	var ids []string
-	for _, db := range databases {
-		// The name filter matches part of a name: compare it in full.
-		if db.Name == name {
-			ids = append(ids, db.UUID)
-		}
-	}
 	return ids
 }
 
-// workerNames lists the Worker script names in the account.
-func workerNames(ctx context.Context, api *cf.API, rc *cf.ResourceContainer) []string {
-	workers, _, err := api.ListWorkers(ctx, rc, cf.ListWorkersParams{})
-	Expect(err).NotTo(HaveOccurred())
-	names := make([]string, 0, len(workers.WorkerList))
-	for _, w := range workers.WorkerList {
-		names = append(names, w.ID)
+// d1DatabasesNamed lists the IDs of the account's D1 databases named name.
+func d1DatabasesNamed(ctx context.Context, api *cloudflareAPI, name string) ([]string, error) {
+	var params d1.DatabaseListParams
+	params.AccountID.Value, params.AccountID.Present = api.accountID, true
+	params.Name.Value, params.Name.Present = name, true
+	var ids []string
+	pages := api.databases.ListAutoPaging(ctx, params)
+	for pages.Next() {
+		// The name filter matches part of a name: compare it in full.
+		if db := pages.Current(); db.Name == name {
+			ids = append(ids, db.UUID)
+		}
 	}
+	return ids, pages.Err()
+}
+
+// workerNames lists the Worker script names in the account.
+func workerNames(ctx context.Context, api *cloudflareAPI) []string {
+	var params workers.ScriptListParams
+	params.AccountID.Value, params.AccountID.Present = api.accountID, true
+	var names []string
+	pages := api.scripts.ListAutoPaging(ctx, params)
+	for pages.Next() {
+		names = append(names, pages.Current().ID)
+	}
+	Expect(pages.Err()).NotTo(HaveOccurred())
 	return names
 }
 
@@ -2130,8 +2126,7 @@ func workerNames(ctx context.Context, api *cf.API, rc *cf.ResourceContainer) []s
 // or not they passed.
 func cleanupCloudflare(
 	ctx context.Context,
-	api *cf.API,
-	rc *cf.ResourceContainer,
+	api *cloudflareAPI,
 	name, zoneID string,
 	records, routes []string,
 ) {
@@ -2141,40 +2136,53 @@ func cleanupCloudflare(
 		}
 	}
 
-	cleanupTunnel(ctx, api, rc, name)
+	cleanupTunnel(ctx, api, name)
 
-	report("deleting Worker", api.DeleteWorker(ctx, rc, cf.DeleteWorkerParams{ScriptName: name}))
+	var params workers.ScriptDeleteParams
+	params.AccountID.Value, params.AccountID.Present = api.accountID, true
+	_, err := api.scripts.Delete(ctx, name, params)
+	report("deleting Worker", err)
 
 	if zoneID != "" {
-		zrc := cf.ZoneIdentifier(zoneID)
 		for _, record := range records {
-			found, _, err := api.ListDNSRecords(ctx, zrc, cf.ListDNSRecordsParams{Name: record})
+			found, err := api.recordsNamed(ctx, zoneID, record)
 			report("listing DNS records", err)
 			for _, r := range found {
-				report("deleting DNS record "+r.ID, api.DeleteDNSRecord(ctx, zrc, r.ID))
+				report("deleting DNS record "+r.ID, api.deleteRecord(ctx, zoneID, r.ID))
 			}
 		}
 		for _, id := range routes {
-			_, err := api.DeleteWorkerRoute(ctx, zrc, id)
-			report("deleting Worker route "+id, err)
+			report("deleting Worker route "+id, api.deleteRoute(ctx, zoneID, id))
 		}
 	}
 }
 
 // cleanupTunnel deletes the account's tunnels named name, disconnecting any
 // connector first. It only reports problems, like cleanupCloudflare.
-func cleanupTunnel(ctx context.Context, api *cf.API, rc *cf.ResourceContainer, name string) {
-	tunnels, _, err := api.ListTunnels(ctx, rc, cf.TunnelListParams{Name: name, IsDeleted: new(false)})
-	if err != nil {
+func cleanupTunnel(ctx context.Context, api *cloudflareAPI, name string) {
+	var params zero_trust.TunnelCloudflaredListParams
+	params.AccountID.Value, params.AccountID.Present = api.accountID, true
+	params.Name.Value, params.Name.Present = name, true
+	params.IsDeleted.Value, params.IsDeleted.Present = false, true
+	var ids []string
+	pages := api.tunnels.ListAutoPaging(ctx, params)
+	for pages.Next() {
+		ids = append(ids, pages.Current().ID)
+	}
+	if err := pages.Err(); err != nil {
 		GinkgoWriter.Printf("cleanup: listing tunnels named %s: %v\n", name, err)
 		return
 	}
-	for _, t := range tunnels {
-		if err := api.CleanupTunnelConnections(ctx, rc, t.ID); err != nil && !cfpkg.IsNotFound(err) {
-			GinkgoWriter.Printf("cleanup: removing the connections of tunnel %s: %v\n", t.ID, err)
+	for _, id := range ids {
+		var connections zero_trust.TunnelCloudflaredConnectionDeleteParams
+		connections.AccountID.Value, connections.AccountID.Present = api.accountID, true
+		if _, err := api.connections.Delete(ctx, id, connections); err != nil && !cfpkg.IsNotFound(err) {
+			GinkgoWriter.Printf("cleanup: removing the connections of tunnel %s: %v\n", id, err)
 		}
-		if err := api.DeleteTunnel(ctx, rc, t.ID); err != nil && !cfpkg.IsNotFound(err) {
-			GinkgoWriter.Printf("cleanup: deleting tunnel %s: %v\n", t.ID, err)
+		var tunnel zero_trust.TunnelCloudflaredDeleteParams
+		tunnel.AccountID.Value, tunnel.AccountID.Present = api.accountID, true
+		if _, err := api.tunnels.Delete(ctx, id, tunnel); err != nil && !cfpkg.IsNotFound(err) {
+			GinkgoWriter.Printf("cleanup: deleting tunnel %s: %v\n", id, err)
 		}
 	}
 }
@@ -2224,60 +2232,51 @@ func ruleRef(kind string, key client.ObjectKey) string {
 }
 
 // ruleByRef returns the rule with ref among rules.
-func ruleByRef(rules []cf.RulesetRule, ref string) (cf.RulesetRule, bool) {
-	i := slices.IndexFunc(rules, func(rule cf.RulesetRule) bool { return rule.Ref == ref })
+func ruleByRef(rules []storedRule, ref string) (storedRule, bool) {
+	i := slices.IndexFunc(rules, func(rule storedRule) bool { return rule.Ref == ref })
 	if i < 0 {
-		return cf.RulesetRule{}, false
+		return storedRule{}, false
 	}
 	return rules[i], true
 }
 
 // phaseRules returns the zone's rules in phase, in order, or none when the
 // zone has no entry point in the phase.
-func phaseRules(ctx context.Context, api *cf.API, zoneID, phase string) []cf.RulesetRule {
-	ruleset, err := api.GetEntrypointRuleset(ctx, cf.ZoneIdentifier(zoneID), phase)
+func phaseRules(ctx context.Context, api *cloudflareAPI, zoneID, phase string) []storedRule {
+	entrypoint, err := api.entrypoint(ctx, zoneID, phase)
 	if cfpkg.IsNotFound(err) {
 		return nil
 	}
 	Expect(err).NotTo(HaveOccurred())
+	var ruleset struct {
+		Rules []storedRule `json:"rules"`
+	}
+	Expect(json.Unmarshal([]byte(entrypoint.JSON.RawJSON()), &ruleset)).To(Succeed())
 	return ruleset.Rules
 }
 
 // rawActionParameters returns the action parameters of the rule with ref in
-// the zone's entry point for phase, as the JSON Cloudflare returns: the
-// settings of a cache rule that cloudflare-go v0's types lack, such as vary,
-// are checked too.
-func rawActionParameters(ctx context.Context, api *cf.API, zoneID, phase, ref string) string {
-	raw, err := api.Raw(ctx, http.MethodGet, "/zones/"+zoneID+"/rulesets/phases/"+phase+"/entrypoint", nil, nil)
-	Expect(err).NotTo(HaveOccurred())
-	var ruleset struct {
-		Rules []struct {
-			Ref              string          `json:"ref"`
-			ActionParameters json.RawMessage `json:"action_parameters"`
-		} `json:"rules"`
+// the zone's entry point for phase, as the JSON Cloudflare returns.
+func rawActionParameters(ctx context.Context, api *cloudflareAPI, zoneID, phase, ref string) string {
+	rule, ok := ruleByRef(phaseRules(ctx, api, zoneID, phase), ref)
+	if !ok {
+		Fail("the " + phase + " phase has no rule with ref " + ref)
 	}
-	Expect(json.Unmarshal(raw.Result, &ruleset)).To(Succeed())
-	for _, rule := range ruleset.Rules {
-		if rule.Ref == ref {
-			return string(rule.ActionParameters)
-		}
-	}
-	Fail("the " + phase + " phase has no rule with ref " + ref)
-	return ""
+	return string(rule.ActionParameters)
 }
 
 // phaseVersion returns the version of the zone's entry point in phase, which
 // Cloudflare bumps on every write.
-func phaseVersion(ctx context.Context, api *cf.API, zoneID, phase string) string {
-	ruleset, err := api.GetEntrypointRuleset(ctx, cf.ZoneIdentifier(zoneID), phase)
+func phaseVersion(ctx context.Context, api *cloudflareAPI, zoneID, phase string) string {
+	entrypoint, err := api.entrypoint(ctx, zoneID, phase)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(ruleset.Version).NotTo(BeNil())
-	return *ruleset.Version
+	Expect(entrypoint.Version).NotTo(BeEmpty())
+	return entrypoint.Version
 }
 
 // expectIdle re-triggers the reconcile of rule, a resource whose rule is in
 // sync, and checks that its phase's entry point is not written to again.
-func expectIdle(ctx context.Context, k8s client.Client, api *cf.API, zoneID, phase string, rule client.Object) {
+func expectIdle(ctx context.Context, k8s client.Client, api *cloudflareAPI, zoneID, phase string, rule client.Object) {
 	By("re-triggering the reconcile and checking the ruleset is not written to again")
 	version := phaseVersion(ctx, api, zoneID, phase)
 	patch := client.MergeFrom(rule.DeepCopyObject().(client.Object))
@@ -2290,14 +2289,18 @@ func expectIdle(ctx context.Context, k8s client.Client, api *cf.API, zoneID, pha
 
 // listItems returns the items of the account's list with listID, as "ip
 // comment" strings.
-func listItems(ctx context.Context, api *cf.API, rc *cf.ResourceContainer, listID string) []string {
-	items, err := api.ListListItems(ctx, rc, cf.ListListItemsParams{ID: listID, PerPage: 500})
-	Expect(err).NotTo(HaveOccurred())
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		Expect(item.IP).NotTo(BeNil(), "item %s is not an address", item.ID)
-		out = append(out, strings.TrimSpace(*item.IP+" "+item.Comment))
+func listItems(ctx context.Context, api *cloudflareAPI, listID string) []string {
+	var params rules.ListItemListParams
+	params.AccountID.Value, params.AccountID.Present = api.accountID, true
+	params.PerPage.Value, params.PerPage.Present = 500, true
+	var out []string
+	pages := api.listItems.ListAutoPaging(ctx, listID, params)
+	for pages.Next() {
+		item := pages.Current()
+		Expect(item.IP).NotTo(BeEmpty(), "item %s is not an address", item.ID)
+		out = append(out, strings.TrimSpace(item.IP+" "+item.Comment))
 	}
+	Expect(pages.Err()).NotTo(HaveOccurred())
 	return out
 }
 
@@ -2333,36 +2336,42 @@ func verifyToken(ctx context.Context, token, accountID string) (status, expiresO
 	return "", ""
 }
 
-func cleanupList(ctx context.Context, api *cf.API, rc *cf.ResourceContainer, name string) {
-	lists, err := api.ListLists(ctx, rc, cf.ListListsParams{})
-	if err != nil {
+func cleanupList(ctx context.Context, api *cloudflareAPI, name string) {
+	var params rules.ListListParams
+	params.AccountID.Value, params.AccountID.Present = api.accountID, true
+	var ids []string
+	pages := api.lists.ListAutoPaging(ctx, params)
+	for pages.Next() {
+		if pages.Current().Name == name {
+			ids = append(ids, pages.Current().ID)
+		}
+	}
+	if err := pages.Err(); err != nil {
 		GinkgoWriter.Printf("cleanup: listing IP lists: %v\n", err)
 		return
 	}
-	for _, list := range lists {
-		if list.Name != name {
-			continue
-		}
-		if _, err := api.DeleteList(ctx, rc, list.ID); err != nil {
-			GinkgoWriter.Printf("cleanup: deleting IP list %s: %v\n", list.ID, err)
+	for _, id := range ids {
+		var params rules.ListDeleteParams
+		params.AccountID.Value, params.AccountID.Present = api.accountID, true
+		if _, err := api.lists.Delete(ctx, id, params); err != nil {
+			GinkgoWriter.Printf("cleanup: deleting IP list %s: %v\n", id, err)
 		}
 	}
 }
 
 // cleanupD1Database deletes the account's D1 databases named name. It only
 // reports problems: it runs after the specs, whether or not they passed.
-func cleanupD1Database(ctx context.Context, api *cf.API, rc *cf.ResourceContainer, name string) {
-	databases, _, err := api.ListD1Databases(ctx, rc, cf.ListD1DatabasesParams{Name: name})
+func cleanupD1Database(ctx context.Context, api *cloudflareAPI, name string) {
+	ids, err := d1DatabasesNamed(ctx, api, name)
 	if err != nil {
 		GinkgoWriter.Printf("cleanup: listing D1 databases: %v\n", err)
 		return
 	}
-	for _, db := range databases {
-		if db.Name != name {
-			continue
-		}
-		if err := api.DeleteD1Database(ctx, rc, db.UUID); err != nil && !cfpkg.IsNotFound(err) {
-			GinkgoWriter.Printf("cleanup: deleting D1 database %s: %v\n", db.UUID, err)
+	for _, id := range ids {
+		var params d1.DatabaseDeleteParams
+		params.AccountID.Value, params.AccountID.Present = api.accountID, true
+		if _, err := api.databases.Delete(ctx, id, params); err != nil && !cfpkg.IsNotFound(err) {
+			GinkgoWriter.Printf("cleanup: deleting D1 database %s: %v\n", id, err)
 		}
 	}
 }
@@ -2371,10 +2380,10 @@ func cleanupD1Database(ctx context.Context, api *cf.API, rc *cf.ResourceContaine
 // zone has no entry point. A run calls it before it writes its first rule, and
 // deletes afterwards only the entry points of the phases it returned, so that
 // one someone made on purpose stays.
-func phasesWithoutEntrypoint(ctx context.Context, api *cf.API, zoneID string) []string {
+func phasesWithoutEntrypoint(ctx context.Context, api *cloudflareAPI, zoneID string) []string {
 	var phases []string
 	for _, phase := range keptEntrypointPhases {
-		_, err := api.GetEntrypointRuleset(ctx, cf.ZoneIdentifier(zoneID), phase)
+		_, err := api.entrypoint(ctx, zoneID, phase)
 		if cfpkg.IsNotFound(err) {
 			phases = append(phases, phase)
 			continue
@@ -2388,9 +2397,8 @@ func phasesWithoutEntrypoint(ctx context.Context, api *cf.API, zoneID string) []
 // no rules, so a rule the run did not write keeps its entry point. It only
 // reports problems: it runs after the specs, whether or not
 // they passed.
-func cleanupEmptyEntrypoint(ctx context.Context, api *cf.API, zoneID, phase string) {
-	zrc := cf.ZoneIdentifier(zoneID)
-	ruleset, err := api.GetEntrypointRuleset(ctx, zrc, phase)
+func cleanupEmptyEntrypoint(ctx context.Context, api *cloudflareAPI, zoneID, phase string) {
+	ruleset, err := api.entrypoint(ctx, zoneID, phase)
 	if err != nil {
 		if !cfpkg.IsNotFound(err) {
 			GinkgoWriter.Printf("cleanup: reading the %s entry point: %v\n", phase, err)
@@ -2400,19 +2408,19 @@ func cleanupEmptyEntrypoint(ctx context.Context, api *cf.API, zoneID, phase stri
 	if len(ruleset.Rules) > 0 {
 		return
 	}
-	if err := api.DeleteRuleset(ctx, zrc, ruleset.ID); err != nil && !cfpkg.IsNotFound(err) {
+	var params rulesets.RulesetDeleteParams
+	params.ZoneID.Value, params.ZoneID.Present = zoneID, true
+	if err := api.rulesets.Delete(ctx, ruleset.ID, params); err != nil && !cfpkg.IsNotFound(err) {
 		GinkgoWriter.Printf("cleanup: deleting the empty %s entry point: %v\n", phase, err)
 	}
 }
 
 // cleanupRules deletes the rules with refs from the zone's entry point in
-// phase. It deletes through cloudflare-go v7, as kflare does: v0's
-// DeleteRulesetRule reports an error even when the delete succeeds.
+// phase.
 func cleanupRules(
-	ctx context.Context, api *cf.API, ruleService *rulesets.RuleService, zoneID, phase string, refs ...string,
+	ctx context.Context, api *cloudflareAPI, ruleService *rulesets.RuleService, zoneID, phase string, refs ...string,
 ) {
-	zrc := cf.ZoneIdentifier(zoneID)
-	ruleset, err := api.GetEntrypointRuleset(ctx, zrc, phase)
+	ruleset, err := api.entrypoint(ctx, zoneID, phase)
 	if err != nil {
 		if !cfpkg.IsNotFound(err) {
 			GinkgoWriter.Printf("cleanup: reading the %s rules: %v\n", phase, err)

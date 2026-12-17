@@ -31,10 +31,11 @@ import (
 	"text/template"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
 	"github.com/cloudflare/cloudflare-go/v7/managed_transforms"
 	"github.com/cloudflare/cloudflare-go/v7/r2"
 	"github.com/cloudflare/cloudflare-go/v7/rulesets"
+	"github.com/cloudflare/cloudflare-go/v7/workers"
+	"github.com/cloudflare/cloudflare-go/v7/zones"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -109,8 +110,7 @@ var _ = Describe("Upgrade from the last release", Ordered, Label("upgrade"), fun
 		leader string
 
 		// The Cloudflare clients, with credentials.
-		cfAPI       *cf.API
-		accountRC   *cf.ResourceContainer
+		cfAPI       *cloudflareAPI
 		buckets     *r2.BucketService
 		ruleService *rulesets.RuleService
 		transforms  *managed_transforms.ManagedTransformService
@@ -175,16 +175,18 @@ var _ = Describe("Upgrade from the last release", Ordered, Label("upgrade"), fun
 		}
 
 		if live {
-			cfAPI, err = cf.NewWithAPIToken(token)
-			Expect(err).NotTo(HaveOccurred())
-			accountRC = cf.AccountIdentifier(accountID)
+			cfAPI = newCloudflareAPI(token, accountID)
 			cfClient, err := cfpkg.New(token)
 			Expect(err).NotTo(HaveOccurred())
 			buckets = r2.NewBucketService(cfClient.V7Options()...)
 			ruleService = rulesets.NewRuleService(cfClient.V7Options()...)
 			transforms = managed_transforms.NewManagedTransformService(cfClient.V7Options()...)
-			zoneID, err = cfAPI.ZoneIDByName(zoneName)
+			var zoneParams zones.ZoneListParams
+			zoneParams.Name.Value, zoneParams.Name.Present = zoneName, true
+			found, err := cfAPI.zones.List(ctx, zoneParams)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(found.Result).To(HaveLen(1), "zones named %s", zoneName)
+			zoneID = found.Result[0].ID
 			Expect(enabledTransforms(ctx, transforms, zoneID)).To(BeEmpty(),
 				"the zone's managed transforms must all be off: the run turns them all off at the end")
 			newEntrypointPhases = phasesWithoutEntrypoint(ctx, cfAPI, zoneID)
@@ -192,7 +194,7 @@ var _ = Describe("Upgrade from the last release", Ordered, Label("upgrade"), fun
 			// Runs last, after the resources are deleted.
 			DeferCleanup(func() {
 				By("removing anything this run left behind in Cloudflare")
-				sweepUpgrade(ctx, cfAPI, accountRC, buckets, ruleService, transforms, zoneID, newEntrypointPhases, data,
+				sweepUpgrade(ctx, cfAPI, buckets, ruleService, transforms, zoneID, newEntrypointPhases, data,
 					current, released)
 			})
 		}
@@ -364,7 +366,7 @@ var _ = Describe("Upgrade from the last release", Ordered, Label("upgrade"), fun
 		}
 		deleteResources(ctx, k8s, released, current)
 		if live {
-			Expect(cloudflareLeftovers(ctx, cfAPI, accountRC, buckets, transforms, zoneID, data, current, ids)).
+			Expect(cloudflareLeftovers(ctx, cfAPI, buckets, transforms, zoneID, data, current, ids)).
 				To(BeEmpty(), "Cloudflare still holds them")
 		}
 	})
@@ -1156,47 +1158,46 @@ func rulePhase(obj *unstructured.Unstructured) (string, bool) {
 // cloudflareLeftovers returns what Cloudflare still holds of the run's
 // objects: the zone excepted, which the run adopts and keeps.
 // R2 is off: name the *r2.BucketService parameter buckets again once it is paid for again.
-func cloudflareLeftovers(ctx context.Context, cfAPI *cf.API, rc *cf.ResourceContainer, _ *r2.BucketService,
+func cloudflareLeftovers(ctx context.Context, cfAPI *cloudflareAPI, _ *r2.BucketService,
 	transforms *managed_transforms.ManagedTransformService, zoneID string, data manifestData, m manifests,
 	ids cloudflareIDs) []string {
 	GinkgoHelper()
 	var left []string
 	if ids.tunnel != "" {
-		tunnel, err := cfAPI.GetTunnel(ctx, rc, ids.tunnel)
-		if err == nil && tunnel.DeletedAt == nil {
+		tunnel, err := cfAPI.tunnel(ctx, ids.tunnel)
+		if err == nil && tunnel.DeletedAt.IsZero() {
 			left = append(left, "tunnel "+ids.tunnel)
 		} else if err != nil && !cfpkg.IsNotFound(err) {
 			Expect(err).NotTo(HaveOccurred())
 		}
 	}
-	if slices.Contains(workerNames(ctx, cfAPI, rc), data.Name) {
+	if slices.Contains(workerNames(ctx, cfAPI), data.Name) {
 		left = append(left, "Worker "+data.Name)
 	}
-	if _, ok := kvNamespaces(ctx, cfAPI, rc)[ids.kvNamespace]; ok {
+	if _, ok := kvNamespaces(ctx, cfAPI)[ids.kvNamespace]; ok {
 		left = append(left, "KV namespace "+ids.kvNamespace)
 	}
 	// R2 is off: uncomment once it is paid for again.
 	// var bucket r2.BucketGetParams
-	// bucket.AccountID.Value, bucket.AccountID.Present = rc.Identifier, true
+	// bucket.AccountID.Value, bucket.AccountID.Present = cfAPI.accountID, true
 	// if _, err := buckets.Get(ctx, data.Name, bucket); !cfpkg.IsNotFound(err) {
 	// 	left = append(left, fmt.Sprintf("R2 bucket %s (%v)", data.Name, err))
 	// }
-	if found := d1DatabaseIDs(ctx, cfAPI, rc, data.Name); len(found) > 0 {
+	if found := d1DatabaseIDs(ctx, cfAPI, data.Name); len(found) > 0 {
 		left = append(left, fmt.Sprintf("D1 databases %v", found))
 	}
 	if ids.list != "" {
-		if _, err := cfAPI.GetList(ctx, rc, ids.list); !cfpkg.IsNotFound(err) {
+		if _, err := cfAPI.list(ctx, ids.list); !cfpkg.IsNotFound(err) {
 			left = append(left, fmt.Sprintf("IP list %s (%v)", ids.list, err))
 		}
 	}
-	zrc := cf.ZoneIdentifier(zoneID)
 	for _, id := range ids.records {
-		if _, err := cfAPI.GetDNSRecord(ctx, zrc, id); !cfpkg.IsNotFound(err) {
+		if _, err := cfAPI.record(ctx, zoneID, id); !cfpkg.IsNotFound(err) {
 			left = append(left, fmt.Sprintf("DNS record %s (%v)", id, err))
 		}
 	}
 	for _, id := range ids.routes {
-		if _, err := cfAPI.GetWorkerRoute(ctx, zrc, id); !cfpkg.IsNotFound(err) {
+		if _, err := cfAPI.route(ctx, zoneID, id); !cfpkg.IsNotFound(err) {
 			left = append(left, fmt.Sprintf("Worker route %s (%v)", id, err))
 		}
 	}
@@ -1215,10 +1216,10 @@ func cloudflareLeftovers(ctx context.Context, cfAPI *cf.API, rc *cf.ResourceCont
 	}
 	// An entry point in the managed phase, even an empty one, turns off
 	// Cloudflare's default deployment of the Free Managed Ruleset.
-	if _, err := cfAPI.GetEntrypointRuleset(ctx, zrc, managedPhase); !cfpkg.IsNotFound(err) {
+	if _, err := cfAPI.entrypoint(ctx, zoneID, managedPhase); !cfpkg.IsNotFound(err) {
 		left = append(left, fmt.Sprintf("the %s entry point (%v)", managedPhase, err))
 	}
-	if _, err := cfAPI.ZoneDetails(ctx, zoneID); err != nil {
+	if _, err := cfAPI.zone(ctx, zoneID); err != nil {
 		left = append(left, fmt.Sprintf("the zone is gone: %v", err))
 	}
 	return left
@@ -1229,41 +1230,38 @@ func cloudflareLeftovers(ctx context.Context, cfAPI *cf.API, rc *cf.ResourceCont
 // phases that had none before the run, if they are empty. It only reports problems: it runs after the specs,
 // whether or not they passed.
 // R2 is off: name the *r2.BucketService parameter buckets again once it is paid for again.
-func sweepUpgrade(ctx context.Context, cfAPI *cf.API, rc *cf.ResourceContainer, _ *r2.BucketService,
+func sweepUpgrade(ctx context.Context, cfAPI *cloudflareAPI, _ *r2.BucketService,
 	ruleService *rulesets.RuleService, transforms *managed_transforms.ManagedTransformService, zoneID string,
 	newEntrypointPhases []string, data manifestData, all ...manifests) {
-	zrc := cf.ZoneIdentifier(zoneID)
 	var routes []string
-	found, err := cfAPI.ListWorkerRoutes(ctx, zrc, cf.ListWorkerRoutesParams{})
-	if err != nil {
-		GinkgoWriter.Printf("cleanup: listing Worker routes: %v\n", err)
-	}
-	for _, route := range found.Routes {
-		if strings.HasPrefix(route.Pattern, data.Name+".") {
+	var routeParams workers.RouteListParams
+	routeParams.ZoneID.Value, routeParams.ZoneID.Present = zoneID, true
+	pages := cfAPI.routes.ListAutoPaging(ctx, routeParams)
+	for pages.Next() {
+		if route := pages.Current(); strings.HasPrefix(route.Pattern, data.Name+".") {
 			routes = append(routes, route.ID)
 		}
 	}
-	cleanupCloudflare(ctx, cfAPI, rc, data.Name, zoneID,
-		[]string{data.Name + "." + data.Zone, data.Name + "-tunnel." + data.Zone}, routes)
-	namespaces, _, err := cfAPI.ListWorkersKVNamespaces(ctx, rc, cf.ListWorkersKVNamespacesParams{})
-	if err != nil {
-		GinkgoWriter.Printf("cleanup: listing KV namespaces: %v\n", err)
+	if err := pages.Err(); err != nil {
+		GinkgoWriter.Printf("cleanup: listing Worker routes: %v\n", err)
 	}
-	for _, ns := range namespaces {
-		if ns.Title != data.Name {
+	cleanupCloudflare(ctx, cfAPI, data.Name, zoneID,
+		[]string{data.Name + "." + data.Zone, data.Name + "-tunnel." + data.Zone}, routes)
+	for id, title := range kvNamespaces(ctx, cfAPI) {
+		if title != data.Name {
 			continue
 		}
-		if _, err := cfAPI.DeleteWorkersKVNamespace(ctx, rc, ns.ID); err != nil && !cfpkg.IsNotFound(err) {
-			GinkgoWriter.Printf("cleanup: deleting KV namespace %s: %v\n", ns.ID, err)
+		if err := cfAPI.deleteKVNamespace(ctx, id); err != nil && !cfpkg.IsNotFound(err) {
+			GinkgoWriter.Printf("cleanup: deleting KV namespace %s: %v\n", id, err)
 		}
 	}
 	// R2 is off: uncomment once it is paid for again.
 	// var bucket r2.BucketDeleteParams
-	// bucket.AccountID.Value, bucket.AccountID.Present = rc.Identifier, true
+	// bucket.AccountID.Value, bucket.AccountID.Present = cfAPI.accountID, true
 	// if _, err := buckets.Delete(ctx, data.Name, bucket); err != nil && !cfpkg.IsNotFound(err) {
 	// 	GinkgoWriter.Printf("cleanup: deleting R2 bucket %s: %v\n", data.Name, err)
 	// }
-	cleanupD1Database(ctx, cfAPI, rc, data.Name)
+	cleanupD1Database(ctx, cfAPI, data.Name)
 	refs := map[string][]string{}
 	for _, m := range all {
 		for _, obj := range m.objects {
@@ -1282,5 +1280,5 @@ func sweepUpgrade(ctx context.Context, cfAPI *cf.API, rc *cf.ResourceContainer, 
 	// The run found them all off.
 	cleanupManagedTransforms(ctx, transforms, zoneID)
 	// After the rules: Cloudflare does not delete a list a rule uses.
-	cleanupList(ctx, cfAPI, rc, data.ListName)
+	cleanupList(ctx, cfAPI, data.ListName)
 }
