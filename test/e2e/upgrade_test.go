@@ -1247,7 +1247,11 @@ func sweepUpgrade(ctx context.Context, cfAPI *cloudflareAPI, _ *r2.BucketService
 	}
 	cleanupCloudflare(ctx, cfAPI, data.Name, zoneID,
 		[]string{data.Name + "." + data.Zone, data.Name + "-tunnel." + data.Zone}, routes)
-	for id, title := range kvNamespaces(ctx, cfAPI) {
+	namespaces, err := listKVNamespaces(ctx, cfAPI)
+	if err != nil {
+		GinkgoWriter.Printf("cleanup: listing KV namespaces: %v\n", err)
+	}
+	for id, title := range namespaces {
 		if title != data.Name {
 			continue
 		}

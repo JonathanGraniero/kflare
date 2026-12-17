@@ -2078,6 +2078,14 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 
 // kvNamespaces maps the account's KV namespace IDs to their titles.
 func kvNamespaces(ctx context.Context, api *cloudflareAPI) map[string]string {
+	namespaces, err := listKVNamespaces(ctx, api)
+	Expect(err).NotTo(HaveOccurred())
+	return namespaces
+}
+
+// listKVNamespaces maps the account's KV namespace IDs to their titles, for a
+// cleanup that reports an error and goes on.
+func listKVNamespaces(ctx context.Context, api *cloudflareAPI) (map[string]string, error) {
 	var params kv.NamespaceListParams
 	params.AccountID.Value, params.AccountID.Present = api.accountID, true
 	out := map[string]string{}
@@ -2085,8 +2093,7 @@ func kvNamespaces(ctx context.Context, api *cloudflareAPI) map[string]string {
 	for pages.Next() {
 		out[pages.Current().ID] = pages.Current().Title
 	}
-	Expect(pages.Err()).NotTo(HaveOccurred())
-	return out
+	return out, pages.Err()
 }
 
 // d1DatabaseIDs returns the IDs of the account's D1 databases named name.
