@@ -29,6 +29,7 @@ import (
 	"github.com/cloudflare/cloudflare-go/v7/dns"
 	"github.com/cloudflare/cloudflare-go/v7/kv"
 	"github.com/cloudflare/cloudflare-go/v7/managed_transforms"
+	"github.com/cloudflare/cloudflare-go/v7/option"
 	"github.com/cloudflare/cloudflare-go/v7/r2"
 	"github.com/cloudflare/cloudflare-go/v7/rules"
 	"github.com/cloudflare/cloudflare-go/v7/rulesets"
@@ -655,10 +656,6 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Expect(worker.Status.CloudflareMetadata.ModifiedOn).NotTo(BeEmpty())
 
 		Expect(workerNames(ctx, cfAPI)).To(ContainElement(resourceName()))
-		var params workers.ScriptScriptAndVersionSettingGetParams
-		params.AccountID.Value, params.AccountID.Present = accountID, true
-		settings, err := cfAPI.scriptSettings.Get(ctx, resourceName(), params)
-		Expect(err).NotTo(HaveOccurred())
 		type binding struct {
 			Name        string `json:"name"`
 			Type        string `json:"type"`
@@ -666,10 +663,17 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			BucketName  string `json:"bucket_name"`
 		}
 		var stored struct {
-			Bindings []binding `json:"bindings"`
+			Result struct {
+				Bindings []binding `json:"bindings"`
+			} `json:"result"`
 		}
-		Expect(json.Unmarshal([]byte(settings.JSON.RawJSON()), &stored)).To(Succeed())
-		Expect(stored.Bindings).To(ContainElements(
+		var params workers.ScriptScriptAndVersionSettingGetParams
+		params.AccountID.Value, params.AccountID.Present = accountID, true
+		// Read into stored rather than v7's type, whose decoding panics on a
+		// placement of {} (v7.16.0, "SetString on struct Value").
+		_, err := cfAPI.scriptSettings.Get(ctx, resourceName(), params, option.WithResponseBodyInto(&stored))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stored.Result.Bindings).To(ContainElements(
 			binding{Name: "CACHE", Type: "kv_namespace", NamespaceID: kvNamespaceID},
 			// binding{Name: "ASSETS", Type: "r2_bucket", BucketName: resourceName()},
 		))
