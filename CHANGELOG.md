@@ -21,6 +21,9 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ### Changed
 
+- `Zone` calls Cloudflare through cloudflare-go v7
+  ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). Its manifests and what it sends Cloudflare stay
+  the same; a failed call reports v7's error message, and is retried as the other kinds' calls are.
 - `WorkerScript` uploads, lists and deletes Workers through cloudflare-go v7
   ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). Its manifests stay the same, and so does what it
   uploads: a Worker an earlier release uploaded is not uploaded again. A failed call reports v7's error message, and

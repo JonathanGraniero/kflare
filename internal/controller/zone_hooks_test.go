@@ -8,10 +8,15 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 
-	cf "github.com/cloudflare/cloudflare-go"
+	"github.com/cloudflare/cloudflare-go/v7/option"
+	"github.com/cloudflare/cloudflare-go/v7/packages/pagination"
+	"github.com/cloudflare/cloudflare-go/v7/zones"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -31,33 +36,63 @@ import (
 // crudSpecEnv names after the kind: a zone's calls name no account.
 const fakeZoneAccount = "acct-gen-zone"
 
-// fakeZoneNew is what CreateZone was sent.
-type fakeZoneNew struct {
-	name, accountID, zoneType string
-	jumpstart                 bool
+// cloudflareZone is a zone as Cloudflare answers with it. zone reads it from
+// its JSON, as v7 does, so that the zone's raw JSON holds the plan change
+// pending, which v7's zones.Zone has no field for.
+type cloudflareZone struct {
+	id, name, zoneType, status, account string
+	nameServers                         []string
+	plan, pending                       string
+	subscribed                          bool
+}
+
+func (z cloudflareZone) zone() zones.Zone {
+	GinkgoHelper()
+	body := map[string]any{"id": z.id, "name": z.name, "type": z.zoneType, "status": z.status,
+		"account": map[string]string{"id": z.account}, "name_servers": z.nameServers,
+		"plan": map[string]any{"legacy_id": z.plan, "is_subscribed": z.subscribed}}
+	if z.pending != "" {
+		body["plan_pending"] = map[string]string{"legacy_id": z.pending}
+	}
+	data, err := json.Marshal(body)
+	Expect(err).NotTo(HaveOccurred())
+	var zone zones.Zone
+	Expect(json.Unmarshal(data, &zone)).To(Succeed())
+	return zone
+}
+
+// cloudflareZoneOf is zone's cloudflareZone, for a fake to change.
+func cloudflareZoneOf(zone *zones.Zone) cloudflareZone {
+	plans := zonePlansOf(zone)
+	return cloudflareZone{id: zone.ID, name: zone.Name, zoneType: string(zone.Type), status: string(zone.Status),
+		account: zone.Account.ID, nameServers: zone.NameServers, plan: plans.Plan.LegacyID,
+		subscribed: plans.Plan.IsSubscribed, pending: plans.Pending.LegacyID}
 }
 
 // fakeZonePlans holds what a store's fake keeps across reconciles: the rate plan
-// sent through each endpoint, the error to answer with, and the plan a zone
-// reports once it has changed.
+// sent as a new subscription or a change of one, the error to answer with, and
+// the plan a zone reports once it has changed.
 type fakeZonePlans struct {
 	// calls counts the changes of plan, whatever they were sent.
 	calls            int
 	created, updated string
 	err, rereadErr   error
-	after            cf.ZonePlan
-	pending          cf.ZonePlan
+	after, pending   string
+	afterSubscribed  bool
+	// allAccounts makes the list answer the zones of every account the
+	// token reaches, as if Cloudflare left its account filter out.
+	allAccounts bool
 }
 
-// fakeZoneAPI is an in-memory cloudflare-go v0.119 zones API on a fakeCRUDStore.
+// fakeZoneAPI is an in-memory zones.ZoneService on a fakeCRUDStore.
 type fakeZoneAPI struct {
-	*fakeCRUDStore[cf.Zone]
+	*fakeCRUDStore[zones.Zone]
 	account string
 }
 
 var _ ZoneAPI = fakeZoneAPI{}
 
-func newFakeZoneAPI(store *fakeCRUDStore[cf.Zone], account string) fakeZoneAPI {
+func newFakeZoneAPI(store *fakeCRUDStore[zones.Zone], account string) fakeZoneAPI {
 	if store.extra == nil {
 		store.extra = &fakeZonePlans{}
 	}
@@ -66,77 +101,76 @@ func newFakeZoneAPI(store *fakeCRUDStore[cf.Zone], account string) fakeZoneAPI {
 
 func (f fakeZoneAPI) plans() *fakeZonePlans { return f.extra.(*fakeZonePlans) }
 
-func (f fakeZoneAPI) CreateZone(_ context.Context, name string, jumpstart bool, account cf.Account,
-	zoneType string) (cf.Zone, error) {
-	f.sent = append(f.sent, fakeZoneNew{name: name, accountID: account.ID, zoneType: zoneType, jumpstart: jumpstart})
-	created, err := f.create(account.ID, "", "", func(id string) cf.Zone {
-		return cf.Zone{ID: id, Name: name, Type: zoneType, Account: cf.Account{ID: account.ID}, Status: "pending",
-			NameServers: []string{"a.ns.cloudflare.com"}, Plan: cf.ZonePlan{LegacyID: "free"}}
+func (f fakeZoneAPI) New(_ context.Context, params zones.ZoneNewParams, _ ...option.RequestOption) (*zones.Zone,
+	error) {
+	f.sent = append(f.sent, params)
+	accountID := params.Account.Value.ID.Value
+	return f.create(accountID, "", "", func(id string) zones.Zone {
+		return cloudflareZone{id: id, name: params.Name.Value, zoneType: string(params.Type.Value),
+			account: accountID, status: "pending", nameServers: []string{"a.ns.cloudflare.com"},
+			plan: "free"}.zone()
 	})
-	if err != nil {
-		return cf.Zone{}, err
-	}
-	return *created, nil
 }
 
-func (f fakeZoneAPI) ZoneDetails(_ context.Context, id string) (cf.Zone, error) {
+func (f fakeZoneAPI) Get(_ context.Context, params zones.ZoneGetParams, _ ...option.RequestOption) (*zones.Zone,
+	error) {
 	if plans := f.plans(); plans.rereadErr != nil && (plans.created != "" || plans.updated != "") {
-		return cf.Zone{}, plans.rereadErr
+		return nil, plans.rereadErr
 	}
-	zone, err := f.get(f.account, "", id)
-	if err != nil {
-		return cf.Zone{}, err
-	}
-	return *zone, nil
+	return f.get(f.account, "", params.ZoneID.Value)
 }
 
-// ListZones returns the zones of every account the token reaches, as Cloudflare
-// does.
-func (f fakeZoneAPI) ListZones(_ context.Context, names ...string) ([]cf.Zone, error) {
-	page, err := fakeListAll(f.fakeCRUDStore, f.account, "", func(current *cf.Zone) cf.Zone { return *current })
+// List answers the zones with the name, of the account, as Cloudflare does: a
+// name and an account hold one zone at most, so the list is one page.
+func (f fakeZoneAPI) List(_ context.Context, params zones.ZoneListParams,
+	_ ...option.RequestOption) (*pagination.V4PagePaginationArray[zones.Zone], error) {
+	accountID := params.Account.Value.ID.Value
+	all, err := fakeListAll(f.fakeCRUDStore, accountID, "", func(current *zones.Zone) zones.Zone { return *current })
 	if err != nil {
 		return nil, err
 	}
-	var zones []cf.Zone
-	for _, zone := range page.Result {
-		if len(names) == 0 || zone.Name == names[0] {
-			zones = append(zones, zone)
+	page := &pagination.V4PagePaginationArray[zones.Zone]{}
+	for _, zone := range all.Result {
+		if zone.Name == params.Name.Value && (zone.Account.ID == accountID || f.plans().allAccounts) {
+			page.Result = append(page.Result, zone)
 		}
 	}
-	return zones, nil
+	return page, nil
 }
 
-func (f fakeZoneAPI) EditZone(_ context.Context, id string, options cf.ZoneOptions) (cf.Zone, error) {
-	zone, err := f.update(f.account, "", id, func(current *cf.Zone) { current.Type = options.Type })
-	if err != nil {
-		return cf.Zone{}, err
+func (f fakeZoneAPI) Edit(_ context.Context, params zones.ZoneEditParams, _ ...option.RequestOption) (*zones.Zone,
+	error) {
+	return f.update(f.account, "", params.ZoneID.Value, func(current *zones.Zone) {
+		edited := cloudflareZoneOf(current)
+		edited.zoneType = string(params.Type.Value)
+		*current = edited.zone()
+	})
+}
+
+func (f fakeZoneAPI) Delete(_ context.Context, params zones.ZoneDeleteParams,
+	_ ...option.RequestOption) (*zones.ZoneDeleteResponse, error) {
+	if err := f.delete(f.account, "", params.ZoneID.Value); err != nil {
+		return nil, err
 	}
-	return *zone, nil
+	return &zones.ZoneDeleteResponse{ID: params.ZoneID.Value}, nil
 }
 
-func (f fakeZoneAPI) DeleteZone(_ context.Context, id string) (cf.ZoneID, error) {
-	return cf.ZoneID{ID: id}, f.delete(f.account, "", id)
-}
-
-func (f fakeZoneAPI) setPlan(id, ratePlan string, sent *string) error {
+func (f fakeZoneAPI) SetPlan(_ context.Context, id, ratePlan string, subscribed bool) error {
 	plans := f.plans()
 	plans.calls++
 	if plans.err != nil {
 		return plans.err
 	}
-	*sent = ratePlan
-	zone := f.objects[id]
-	zone.Plan, zone.PlanPending = plans.after, plans.pending
-	f.objects[id] = zone
+	if subscribed {
+		plans.updated = ratePlan
+	} else {
+		plans.created = ratePlan
+	}
+	changed := f.objects[id]
+	zone := cloudflareZoneOf(&changed)
+	zone.plan, zone.subscribed, zone.pending = plans.after, plans.afterSubscribed, plans.pending
+	f.objects[id] = zone.zone()
 	return nil
-}
-
-func (f fakeZoneAPI) ZoneSetPlan(_ context.Context, id, ratePlan string) error {
-	return f.setPlan(id, ratePlan, &f.plans().created)
-}
-
-func (f fakeZoneAPI) ZoneUpdatePlan(_ context.Context, id, ratePlan string) error {
-	return f.setPlan(id, ratePlan, &f.plans().updated)
 }
 
 var _ = describeCRUDKind(crudKindSpecs[*cloudflarev1alpha1.Zone, ZoneAPI, zoneObject, zoneListed]{
@@ -148,9 +182,9 @@ var _ = describeCRUDKind(crudKindSpecs[*cloudflarev1alpha1.Zone, ZoneAPI, zoneOb
 		newAPI func(string) (ZoneAPI, error)) crudKindReconciler[*cloudflarev1alpha1.Zone, ZoneAPI, zoneObject, zoneListed] {
 		return &ZoneReconciler{Client: c, Scheme: c.Scheme(), NewZoneAPI: newAPI}
 	},
-	newFake:    func(store *fakeCRUDStore[cf.Zone]) ZoneAPI { return newFakeZoneAPI(store, fakeZoneAccount) },
+	newFake:    func(store *fakeCRUDStore[zones.Zone]) ZoneAPI { return newFakeZoneAPI(store, fakeZoneAccount) },
 	defaultAPI: defaultZoneAPI,
-	service:    &cfpkg.Client{},
+	service:    &zoneService{},
 	newResource: func(key types.NamespacedName, parent string) *cloudflarev1alpha1.Zone {
 		return &cloudflarev1alpha1.Zone{
 			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
@@ -160,21 +194,23 @@ var _ = describeCRUDKind(crudKindSpecs[*cloudflarev1alpha1.Zone, ZoneAPI, zoneOb
 			},
 		}
 	},
-	seed: func(id, key string, _ map[string]string) cf.Zone {
-		return cf.Zone{ID: id, Name: key, Type: "full", Account: cf.Account{ID: fakeZoneAccount}}
+	seed: func(id, key string, _ map[string]string) zones.Zone {
+		return cloudflareZone{id: id, name: key, zoneType: "full", account: fakeZoneAccount}.zone()
 	},
-	created: func(obj *cloudflarev1alpha1.Zone, _ map[string]string, current *cf.Zone) bool {
-		return current.Name == obj.Spec.Name && current.Type == obj.Spec.Type
+	created: func(obj *cloudflarev1alpha1.Zone, _ map[string]string, current *zones.Zone) bool {
+		return current.Name == obj.Spec.Name && string(current.Type) == obj.Spec.Type
 	},
+	// jump_start goes as a request option, which the httptest specs below check.
 	sent: func(obj *cloudflarev1alpha1.Zone, _ map[string]string, sent any) bool {
-		params := sent.(fakeZoneNew)
-		return params.name == obj.Spec.Name && params.zoneType == obj.Spec.Type && params.accountID == fakeZoneAccount &&
-			params.jumpstart
+		params := sent.(zones.ZoneNewParams)
+		return params.Name.Value == obj.Spec.Name && string(params.Type.Value) == obj.Spec.Type &&
+			params.Account.Value.ID.Value == fakeZoneAccount
 	},
-	observed: func(obj *cloudflarev1alpha1.Zone, current *cf.Zone) bool {
+	observed: func(obj *cloudflarev1alpha1.Zone, current *zones.Zone) bool {
 		metadata := obj.Status.CloudflareMetadata
-		return metadata.ZoneID == current.ID && metadata.Status == current.Status &&
-			len(metadata.NameServers) == len(current.NameServers) && metadata.Plan == current.Plan.LegacyID
+		return metadata.ZoneID == current.ID && metadata.Status == string(current.Status) &&
+			len(metadata.NameServers) == len(current.NameServers) &&
+			metadata.Plan == zonePlansOf(current).Plan.LegacyID
 	},
 	defaulted: func(obj *cloudflarev1alpha1.Zone) bool { return obj.Spec.Type == "full" },
 	changes: []crudSpecEdit[*cloudflarev1alpha1.Zone]{
@@ -205,7 +241,7 @@ var _ = Describe("Zone hooks", func() {
 	)
 	ctx := context.Background()
 	key := types.NamespacedName{Name: "site", Namespace: ns}
-	var store *fakeCRUDStore[cf.Zone]
+	var store *fakeCRUDStore[zones.Zone]
 	var plans *fakeZonePlans
 	var r *ZoneReconciler
 
@@ -238,14 +274,20 @@ var _ = Describe("Zone hooks", func() {
 	}
 	// onPlan stores the account's zone on plan, subscribed or not.
 	onPlan := func(plan string, subscribed bool) {
-		store.objects["zone-1"] = cf.Zone{ID: "zone-1", Name: "example.com", Type: "full",
-			Account: cf.Account{ID: accountID},
-			Plan:    cf.ZonePlan{LegacyID: plan, IsSubscribed: subscribed}}
+		store.objects["zone-1"] = cloudflareZone{id: "zone-1", name: "example.com", zoneType: "full",
+			account: accountID, plan: plan, subscribed: subscribed}.zone()
+	}
+	// schedule records a plan change Cloudflare has scheduled for the zone.
+	schedule := func(plan string) {
+		current := store.objects["zone-1"]
+		zone := cloudflareZoneOf(&current)
+		zone.pending = plan
+		store.objects["zone-1"] = zone.zone()
 	}
 	adopted := map[string]string{reconciler.AdoptionPolicyAnnotation: reconciler.AdoptionPolicyAdopt}
 
 	BeforeEach(func() {
-		store = newFakeCRUDStore[cf.Zone](0, "")
+		store = newFakeCRUDStore[zones.Zone](0, "")
 		api := newFakeZoneAPI(store, accountID)
 		plans = api.plans()
 		r = &ZoneReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
@@ -269,16 +311,18 @@ var _ = Describe("Zone hooks", func() {
 		Expect(k8sClient.Status().Update(ctx, account)).To(Succeed())
 	})
 
-	It("creates a zone rather than adopt one of another account the token reaches", func() {
-		store.objects["elsewhere"] = cf.Zone{ID: "elsewhere", Name: "example.com", Type: "full",
-			Account: cf.Account{ID: "another-account"}}
-		createZone("", map[string]string{reconciler.AdoptionPolicyAnnotation: reconciler.AdoptionPolicyAdoptOrCreate})
-		_, err := reconcileZone()
-		Expect(err).NotTo(HaveOccurred())
-		Expect(getZone().Status.CloudflareMetadata.ZoneID).NotTo(Equal("elsewhere"))
-		Expect(getZone().Annotations).NotTo(HaveKey(reconciler.AdoptedAnnotation))
-		Expect(store.objects).To(HaveLen(2))
-	})
+	It("creates a zone rather than adopt one of another account the token reaches, whatever the list answers",
+		func() {
+			plans.allAccounts = true
+			store.objects["elsewhere"] = cloudflareZone{id: "elsewhere", name: "example.com", zoneType: "full",
+				account: "another-account"}.zone()
+			createZone("", map[string]string{reconciler.AdoptionPolicyAnnotation: reconciler.AdoptionPolicyAdoptOrCreate})
+			_, err := reconcileZone()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(getZone().Status.CloudflareMetadata.ZoneID).NotTo(Equal("elsewhere"))
+			Expect(getZone().Annotations).NotTo(HaveKey(reconciler.AdoptedAnnotation))
+			Expect(store.objects).To(HaveLen(2))
+		})
 
 	It("lets a second Zone adopt the zone another Zone manages, and keeps it for the first", func() {
 		onPlan("free", false)
@@ -318,9 +362,7 @@ var _ = Describe("Zone hooks", func() {
 
 		It("leaves a change Cloudflare has scheduled alone when spec.plan is unset", func() {
 			onPlan("business", true)
-			zone := store.objects["zone-1"]
-			zone.PlanPending = cf.ZonePlan{LegacyID: "pro"}
-			store.objects["zone-1"] = zone
+			schedule("pro")
 			createZone("", adopted)
 			_, err := reconcileZone()
 			Expect(err).NotTo(HaveOccurred())
@@ -338,7 +380,7 @@ var _ = Describe("Zone hooks", func() {
 
 		It("creates a subscription to upgrade a free zone", func() {
 			onPlan("free", false)
-			plans.after = cf.ZonePlan{LegacyID: "pro", IsSubscribed: true}
+			plans.after, plans.afterSubscribed = "pro", true
 			createZone("pro", adopted)
 			_, err := reconcileZone()
 			Expect(err).NotTo(HaveOccurred())
@@ -357,7 +399,7 @@ var _ = Describe("Zone hooks", func() {
 			Expect(condition().Reason).To(Equal("Synced"))
 
 			onPlan("free", false)
-			plans.after = cf.ZonePlan{LegacyID: "pro", IsSubscribed: true}
+			plans.after, plans.afterSubscribed = "pro", true
 			before := corrections("Zone")
 			_, err = reconcileZone()
 			Expect(err).NotTo(HaveOccurred())
@@ -367,8 +409,8 @@ var _ = Describe("Zone hooks", func() {
 
 		It("updates the subscription of a paid zone and reports a scheduled downgrade", func() {
 			onPlan("business", true)
-			plans.after = cf.ZonePlan{LegacyID: "business", IsSubscribed: true}
-			plans.pending = cf.ZonePlan{LegacyID: "pro"}
+			plans.after, plans.afterSubscribed = "business", true
+			plans.pending = "pro"
 			createZone("pro", adopted)
 			_, err := reconcileZone()
 			Expect(err).NotTo(HaveOccurred())
@@ -381,9 +423,7 @@ var _ = Describe("Zone hooks", func() {
 
 		It("does not change the plan again while the change is pending", func() {
 			onPlan("business", true)
-			zone := store.objects["zone-1"]
-			zone.PlanPending = cf.ZonePlan{LegacyID: "pro"}
-			store.objects["zone-1"] = zone
+			schedule("pro")
 			createZone("pro", adopted)
 			_, err := reconcileZone()
 			Expect(err).NotTo(HaveOccurred())
@@ -412,5 +452,92 @@ var _ = Describe("Zone hooks", func() {
 
 	It("sends full for an unset type, in memory too", func() {
 		Expect(desiredZoneType(&cloudflarev1alpha1.Zone{})).To(Equal("full"))
+	})
+})
+
+// The calls a Zone makes, as cloudflare-go v7 sends them to a stand-in for
+// Cloudflare: what the fake above cannot see, as the test account cannot
+// create a zone or change a plan.
+var _ = Describe("Zone's calls to Cloudflare", func() {
+	type request struct{ method, uri, body string }
+	ctx := context.Background()
+	var requests []request
+
+	// serve returns a zoneService whose calls the stand-in records, each
+	// answered with result.
+	serve := func(result string) ZoneAPI {
+		requests = nil
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			Expect(err).NotTo(HaveOccurred())
+			requests = append(requests, request{r.Method, r.URL.RequestURI(), string(body)})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":`+result+`}`)
+		}))
+		DeferCleanup(server.Close)
+		client, err := cfpkg.New("token")
+		Expect(err).NotTo(HaveOccurred())
+		return &zoneService{ZoneService: zones.NewZoneService(
+			append(client.V7Options(), option.WithBaseURL(server.URL+"/"))...)}
+	}
+	zone := func(zoneType string) *cloudflarev1alpha1.Zone {
+		return &cloudflarev1alpha1.Zone{Spec: cloudflarev1alpha1.ZoneSpec{
+			ZoneSpecExtras: cloudflarev1alpha1.ZoneSpecExtras{Name: "example.com", Type: zoneType}}}
+	}
+
+	It("creates a zone in the account, of its type, and asks Cloudflare to scan its DNS records", func() {
+		api := serve(`{"id":"zone-1","name":"example.com","type":"partial","account":{"id":"acct"}}`)
+		created, err := zoneKind.create(ctx, api, "acct", zone("partial"), nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(created.ID).To(Equal("zone-1"))
+		Expect(requests).To(HaveLen(1))
+		Expect(requests[0].method + " " + requests[0].uri).To(Equal("POST /zones"))
+		Expect(requests[0].body).To(MatchJSON(
+			`{"account":{"id":"acct"},"name":"example.com","type":"partial","jump_start":true}`))
+	})
+
+	It("lists the account's zones with the name", func() {
+		api := serve(`[{"id":"zone-1","name":"example.com","account":{"id":"acct"}}]`)
+		page, err := zoneKind.listAll(ctx, api, zone("full"), "acct")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(page.Result).To(HaveLen(1))
+		Expect(requests).To(HaveLen(1))
+		Expect(requests[0].method + " " + requests[0].uri).To(Equal("GET /zones?account.id=acct&name=example.com"))
+	})
+
+	It("reports the plan change Cloudflare has scheduled", func() {
+		api := serve(`{"id":"zone-1","name":"example.com","type":"full","account":{"id":"acct"},` +
+			`"plan":{"legacy_id":"business","is_subscribed":true},"plan_pending":{"legacy_id":"pro"}}`)
+		obj := zone("full")
+		current, err := zoneKind.get(ctx, api, obj, "acct", "zone-1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requests[0].method + " " + requests[0].uri).To(Equal("GET /zones/zone-1"))
+		observeZone(obj, current)
+		Expect(obj.Status.CloudflareMetadata.Plan).To(Equal("business"))
+		Expect(obj.Status.CloudflareMetadata.PendingPlan).To(Equal("pro"))
+		obj.Spec.Plan = "pro"
+		Expect(zoneDifferences(obj, current, nil)).To(BeEmpty(), "the change is under way")
+	})
+
+	It("creates a subscription for a zone that has none, and changes a paid zone's", func() {
+		api := serve(`{}`)
+		Expect(api.SetPlan(ctx, "zone-1", "CF_PRO", false)).To(Succeed())
+		Expect(api.SetPlan(ctx, "zone-1", "CF_BIZ", true)).To(Succeed())
+		Expect(requests).To(HaveLen(2))
+		Expect(requests[0].method + " " + requests[0].uri).To(Equal("POST /zones/zone-1/subscription"))
+		Expect(requests[0].body).To(MatchJSON(`{"rate_plan":{"id":"CF_PRO"}}`))
+		Expect(requests[1].method + " " + requests[1].uri).To(Equal("PUT /zones/zone-1/subscription"))
+		Expect(requests[1].body).To(MatchJSON(`{"rate_plan":{"id":"CF_BIZ"}}`))
+	})
+
+	It("changes a zone's type, and deletes a zone", func() {
+		api := serve(`{"id":"zone-1"}`)
+		_, err := zoneKind.update(ctx, api, zone("partial"), "acct", "zone-1", nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(zoneKind.delete(ctx, api, zone("partial"), "acct", "zone-1")).To(Succeed())
+		Expect(requests).To(HaveLen(2))
+		Expect(requests[0].method + " " + requests[0].uri).To(Equal("PATCH /zones/zone-1"))
+		Expect(requests[0].body).To(MatchJSON(`{"type":"partial"}`))
+		Expect(requests[1].method + " " + requests[1].uri).To(Equal("DELETE /zones/zone-1"))
 	})
 })

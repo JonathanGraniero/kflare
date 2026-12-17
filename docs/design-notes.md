@@ -141,13 +141,17 @@ Shared infrastructure that all Phase 2 controllers will use.
 - [x] Bug fix: `pkg/cloudflare/errors.go` — `errors.As` targets must use pointer types
 
 **Zone-specific design notes:**
-- `ZoneAPI` interface: `CreateZone/ZoneDetails/ListZones/DeleteZone/EditZone` (all on `*cf.API`)
-- `*cfpkg.Client` satisfies `ZoneAPI` because it embeds `*cf.API`
+- `ZoneAPI` interface: `CreateZone/ZoneDetails/ListZones/DeleteZone/EditZone` (all on `*cf.API`). Since #134's
+  Zone row (December 2026) it is cloudflare-go v7's `zones.ZoneService` with `SetPlan` (`zoneService`): v7's params
+  have no `jump_start`, sent with `option.WithJSONSet`, and its `Zone` no `plan_pending`: both plans are read from
+  the zone's raw JSON (`zonePlansOf`), as v7 marks `Zone.Plan` deprecated. The subscription calls send the `CF_*` rate plan IDs v0 sent, not v7's enum (`pro`, ...), as
+  a plan change cannot be tried live. An httptest spec checks each call's method, path and body
+- `*cfpkg.Client` satisfies `ZoneAPI` because it embeds `*cf.API` (until #134's Zone row)
 - List→adopt pre-existing zones before creating new ones; only a zone owned by the referenced account is adopted
   (the token may reach several accounts that hold the same domain)
 - `spec.name` and `spec.accountRef` are immutable via CEL
-- `spec.plan` (optional) is applied through the zone subscription API: POST (`ZoneSetPlan`) for a free zone,
-  which has no subscription, PUT (`ZoneUpdatePlan`) for a paid one. A change already in `plan_pending` counts
+- `spec.plan` (optional) is applied through the zone subscription API: POST for a free zone, which has no
+  subscription, PUT for a paid one. A change already in `plan_pending` counts
   as applied. Setting it bills the account; never exercised live for that reason
 - Get→NotFound path recreates externally-deleted zones
 - cloudflare-go returns pointer error types (`*AuthenticationError` etc.) from its HTTP layer;
