@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
 	"github.com/cloudflare/cloudflare-go/v7/accounts"
 	"github.com/cloudflare/cloudflare-go/v7/kv"
 	"github.com/cloudflare/cloudflare-go/v7/option"
@@ -205,11 +204,9 @@ var _ = Describe("Waiting for a rate limit", func() {
 			Expect(ready().Reason).To(Equal("Validated"))
 			Expect(recorder.Events).NotTo(Receive())
 		},
-		Entry("v0's 429", func() error {
-			limited := cf.NewRatelimitError(&cf.Error{StatusCode: 429, Type: cf.ErrorTypeRateLimit})
-			return fmt.Errorf("read: %w", &limited)
+		Entry("a 429", func() error {
+			return fmt.Errorf("read: %w", &kv.Error{StatusCode: http.StatusTooManyRequests})
 		}),
-		Entry("v7's 429", func() error { return &kv.Error{StatusCode: http.StatusTooManyRequests} }),
 		Entry("a call the token's hold kept back", func() error {
 			client, err := cfpkg.New(newHeldToken())
 			Expect(err).NotTo(HaveOccurred())

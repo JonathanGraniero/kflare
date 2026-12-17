@@ -66,7 +66,6 @@ func cloudflareAt(t *testing.T, answer http.HandlerFunc) (*Client, option.Reques
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	client.BaseURL = server.URL
 	return client, option.WithBaseURL(server.URL + "/")
 }
 
@@ -75,22 +74,19 @@ func answerOK(w http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(w, `{"result":{"id":"id","title":"title"},"success":true,"errors":[],"messages":[]}`)
 }
 
-func TestAPIMetrics_CountBothSDKsUnderTheCallersController(t *testing.T) {
+func TestAPIMetrics_CountUnderTheCallersController(t *testing.T) {
 	client, v7Address := cloudflareAt(t, answerOK)
 	ctx := WithController(context.Background(), t.Name())
 
-	if err := getAccount(ctx, client); err != nil {
-		t.Fatalf("v0: %v", err)
-	}
 	if err := getNamespace(ctx, client, v7Address); err != nil {
-		t.Fatalf("v7: %v", err)
+		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if got := requestsCounted(t.Name(), http.MethodGet, "200"); got != 2 {
-		t.Errorf("%v requests counted, want one per SDK", got)
+	if got := requestsCounted(t.Name(), http.MethodGet, "200"); got != 1 {
+		t.Errorf("%v requests counted, want 1", got)
 	}
-	if got := durationsObserved(t, t.Name(), http.MethodGet); got != 2 {
-		t.Errorf("%d durations observed, want one per SDK", got)
+	if got := durationsObserved(t, t.Name(), http.MethodGet); got != 1 {
+		t.Errorf("%d durations observed, want 1", got)
 	}
 }
 

@@ -63,7 +63,7 @@ tests:
   inputPath: testdata/r2bucket-new.yaml
 - healthStatus:
     status: Progressing
-    message: 'Cloudflare API error: received service unavailable response (HTTP 503), please try again later'
+    message: 'Cloudflare API error: HTTP 503 Service Unavailable'
   inputPath: testdata/zone-api-error.yaml
 - healthStatus:
     status: Progressing

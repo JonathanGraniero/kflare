@@ -400,10 +400,11 @@ draft entry showed that kflare-gen refused all six, so it took the capabilities 
 - **Generated from v7:** `IPList`, `Tunnel` and `DNSRecord` (rows 8, 11 to 14). No `x-sensitive` capability was needed:
   a remotely-managed tunnel takes no secret (verified live 2026-10-30), and a union body goes through its flat variant
 - **Hooked kinds:** `Zone`, `TunnelConfiguration` and `WorkerScript` (rows 15 to 20, not done as planned) run on the
-  shared CRUD reconciler, with generated types and wiring, but their fields and calls stay hand-written on v0.119. v7
-  has no `jump_start` or `plan_pending`, and the test account cannot create a zone to verify a move; a tunnel's
+  shared CRUD reconciler, with generated types and wiring, but their fields and calls stay hand-written. v7 has no
+  `jump_start` or `plan_pending`, and the test account cannot create a zone to verify a move; a tunnel's
   configuration has no `New` or `Delete`; a Worker's upload is a multipart request with 30 binding variants. This was
-  Claude's call, for the user to review: moving them is what is left of this plan
+  Claude's call, for the user to review. #134 moved their calls onto v7, inside their hooks (December 2026);
+  generating them from v7 is what is left of this plan
 
 **Decided (the user, 2026-10-27):**
 1. Every hand-written kind is generated: the earlier plan's line that `Zone`, `DNSRecord`, `Tunnel`,
@@ -452,11 +453,11 @@ say it, into a hook. The later capabilities are sketched only; each is planned i
 | 13 | dropped | `x-sensitive` fields: a remotely-managed tunnel takes no secret, and its token is a hook's. Turnstile and Hyperdrive will need them |
 | 14 | `feat/generate-remaining-kinds` | `Tunnel` generated (its token in a Secret, a hook) |
 | 15 | to do | Settings kinds keyed by another kind's object rather than a zone |
-| 16 | hooked in `feat/generate-remaining-kinds` | `TunnelConfiguration` on the shared CRUD reconciler; generated from v7 to do |
+| 16 | hooked in `feat/generate-remaining-kinds` | `TunnelConfiguration` on the shared CRUD reconciler, its hooks' calls on v7 since #134; generated from v7 to do |
 | 17 | to do | CRUD kinds whose account is a body param and whose ID is a param |
-| 18 | hooked in `feat/generate-remaining-kinds` | `Zone` on the shared CRUD reconciler; generated from v7 to do, once a zone's creation can be verified |
+| 18 | hooked in `feat/generate-remaining-kinds` | `Zone` on the shared CRUD reconciler, its hooks' calls on v7 since #134; generated from v7 to do, once a zone's creation can be verified |
 | 19 | to do | Uploads (a Worker's modules and bindings) |
-| 20 | hooked in `feat/generate-remaining-kinds` | `WorkerScript` on the shared CRUD reconciler; generated from v7 to do |
+| 20 | hooked in `feat/generate-remaining-kinds` | `WorkerScript` on the shared CRUD reconciler, its hooks' calls on v7 since #134; generated from v7 to do |
 | 21 | `docs/release-v0.3.0` | v0.3.0's notes, for PRs 1 to 4: every field change, with manifests before and after |
 | 22 | a release branch per release | The notes of the releases that carry PRs 5 to 20: every field change, as in v0.3.0's |
 
@@ -857,7 +858,8 @@ The issue's decisions went as it proposed: the annotation `kflare.dev/management
 - [x] The rule kinds (#195, `feat/observe-rule-kinds`): by their ref, or by `kflare.dev/rule-id`; a generated
   `fields` map for the action's parameters; observed rules are not ordered. A switch to `manage` cannot take over a
   rule kflare did not create (Cloudflare refuses a ref change, 20023): `AlreadyExists` until it is deleted
-- [ ] Left: `WorkerScript`, once it reads a Worker back (#134)
+- [ ] Left: `WorkerScript`, once it reads a Worker back (v7.16.0 panics reading a Worker's settings: the R2Bucket
+  design notes)
 
 ### A zone shared between clusters (#211, `feat/kyverno-shared-zone-policy`)
 **Status:** 🚧 Built 2026-12-10 at the user's request ("pickup the kyverno task"), as one pull request; awaits review
@@ -923,8 +925,9 @@ Cross-cutting, from ARCHITECTURE.md's known limitations:
   the flag's own default stays `0`):
   a successful reconcile requeues after the interval, give or take a tenth, which deploy.md sizes against
   Cloudflare's rate limit
-- **R2Bucket and Tunnel onto v7:** jurisdictions and storage class for buckets, renames for tunnels (both blocked on
-  v0.119), as SDK decision step 3 foresees. ✅ R2Bucket, generated (`feat/generate-r2-bucket`)
+- **R2Bucket and Tunnel onto v7:** jurisdictions and storage class for buckets, renames for tunnels, as SDK decision
+  step 3 foresees. ✅ R2Bucket, generated (`feat/generate-r2-bucket`); ✅ Tunnel, generated
+  (`feat/generate-remaining-kinds`)
 
 ### Release and CI
 **Status:** 🔲 Open, alongside Phase 3
@@ -1328,7 +1331,7 @@ Cross-cutting, from ARCHITECTURE.md's known limitations:
 > **Phases 1 and 2 complete. Phase 3 in progress: `KVNamespace`, `R2Bucket`, `WAFCustomRule`, `RateLimitRule`, `IPList`,
 > `ManagedRuleset`, `D1Database`, `TransformRule`, `RedirectRule`, `CacheRule`, `ConfigurationRule` and `OriginRule`
 > done.**
-> cloudflare-go is at v7.14.0, with v0.119 next to it in `pkg/cloudflare` only (#134 removes it). Every kind
+> cloudflare-go is at v7.16.0, kflare's only SDK since #134. Every kind
 > but `CloudflareAccount` runs on a shared reconciler: the shared CRUD reconciler, the shared rule controller or the shared
 > settings controller. `kflare-gen` generates all of them from v7, but for those three, whose fields and calls stay
 > hand-written while it writes their types and wiring ([Generate every kind](#generate-every-kind)). Next:

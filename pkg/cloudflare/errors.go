@@ -4,9 +4,8 @@ Copyright 2026 Jonathan Graniero.
 SPDX-License-Identifier: MIT
 */
 
-// Package cloudflare provides a thin wrapper around the cloudflare-go SDKs,
-// v0 and v7, and shared error classification utilities for kflare
-// controllers.
+// Package cloudflare provides a thin wrapper around cloudflare-go v7, and
+// shared error classification utilities for kflare controllers.
 package cloudflare
 
 import (
@@ -15,7 +14,6 @@ import (
 	"net/http"
 	"strings"
 
-	cf "github.com/cloudflare/cloudflare-go"
 	"github.com/cloudflare/cloudflare-go/v7/kv"
 )
 
@@ -27,51 +25,18 @@ type v7Error = kv.Error
 
 // IsTerminalError reports whether retrying err cannot help: a 4xx other than
 // 429, such as an invalid token, a missing permission or a malformed request.
-// Rate limits, 5xx and network failures are retryable. (v0's errors are
-// pointers, so errors.As targets are too.)
+// Rate limits, 5xx and network failures are retryable. A 404 is terminal for
+// a known object; callers that can recreate one check IsNotFound first.
 func IsTerminalError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	// cloudflare-go v7 returns one error type for every error status: any 4xx
-	// but 429 is terminal, as with v0's typed errors below.
-	if v7Err, ok := asV7Error(err); ok {
-		return v7Err.StatusCode >= 400 && v7Err.StatusCode < 500 &&
-			v7Err.StatusCode != http.StatusTooManyRequests
-	}
-
-	// 403: v0 names it AuthenticationError.
-	var authErr *cf.AuthenticationError
-	if errors.As(err, &authErr) {
-		return true
-	}
-
-	// 401: v0 names it AuthorizationError.
-	var authzErr *cf.AuthorizationError
-	if errors.As(err, &authzErr) {
-		return true
-	}
-
-	// 404: terminal for a known object; callers that can recreate check
-	// IsNotFound first.
-	var notFoundErr *cf.NotFoundError
-	if errors.As(err, &notFoundErr) {
-		return true
-	}
-
-	// Any other 4xx; RatelimitError, ServiceError and unknown errors retry.
-	var reqErr *cf.RequestError
-	return errors.As(err, &reqErr)
+	v7Err, ok := asV7Error(err)
+	return ok && v7Err.StatusCode >= 400 && v7Err.StatusCode < 500 &&
+		v7Err.StatusCode != http.StatusTooManyRequests
 }
 
 // IsNotFound reports whether err is a Cloudflare 404.
 func IsNotFound(err error) bool {
-	if v7Err, ok := asV7Error(err); ok {
-		return v7Err.StatusCode == http.StatusNotFound
-	}
-	var notFoundErr *cf.NotFoundError
-	return errors.As(err, &notFoundErr)
+	v7Err, ok := asV7Error(err)
+	return ok && v7Err.StatusCode == http.StatusNotFound
 }
 
 // IsRateLimit returns true if err is a Cloudflare 429 rate-limit response, or
@@ -83,32 +48,26 @@ func IsRateLimit(err error) bool {
 	if errors.As(err, &limited) {
 		return true
 	}
-	if v7Err, ok := asV7Error(err); ok {
-		return v7Err.StatusCode == http.StatusTooManyRequests
-	}
-	var rlErr *cf.RatelimitError
-	return errors.As(err, &rlErr)
+	v7Err, ok := asV7Error(err)
+	return ok && v7Err.StatusCode == http.StatusTooManyRequests
 }
 
-// HasErrorCode returns true if err is a Cloudflare 4xx RequestError (any
-// client error other than 401, 403, 404 and 429) whose response carries code
+// HasErrorCode returns true if err is a Cloudflare 4xx (any client error other
+// than 401, 403, 404 and 429) whose response carries code
 // among its error codes. Controllers use it to tell apart specific rejections
 // that share an HTTP status, for example an R2 bucket that is not empty
 // (409, code 10008).
 func HasErrorCode(err error, code int) bool {
-	if v7Err, ok := asV7Error(err); ok {
-		if !isRequestErrorStatus(v7Err.StatusCode) {
-			return false
-		}
-		for _, e := range v7Err.Errors {
-			if e.Code == int64(code) {
-				return true
-			}
-		}
+	v7Err, ok := asV7Error(err)
+	if !ok || !isRequestErrorStatus(v7Err.StatusCode) {
 		return false
 	}
-	var reqErr *cf.RequestError
-	return errors.As(err, &reqErr) && reqErr.InternalErrorCodeIs(code)
+	for _, e := range v7Err.Errors {
+		if e.Code == int64(code) {
+			return true
+		}
+	}
+	return false
 }
 
 // asV7Error returns the cloudflare-go v7 API error in err's chain, if there is
@@ -120,8 +79,8 @@ func asV7Error(err error) (*v7Error, bool) {
 }
 
 // ErrorMessage returns what a condition says about err. For an API error from
-// cloudflare-go v7, that is Cloudflare's messages with their codes, as v0's
-// errors read ("namespace not found (10013)"), rather than v7's request line
+// cloudflare-go v7, that is Cloudflare's messages with their codes
+// ("namespace not found (10013)"), rather than v7's request line
 // and raw response body. Any other error reads as it is.
 func ErrorMessage(err error) string {
 	v7Err, ok := asV7Error(err)
@@ -146,25 +105,17 @@ func ErrorMessage(err error) string {
 
 // RayID returns the ID Cloudflare gave the response behind err, its cf-ray
 // header, which Cloudflare support asks for, or "" if err has none, as for a
-// request that got no response. v7 keeps the response, and v0's error types
-// the header, but v0 reports a 429 or a 5xx with a plain error once its
-// retries run out: only the log has those IDs (instrumentedTransport).
+// request that got no response.
 func RayID(err error) string {
-	if v7Err, ok := asV7Error(err); ok {
-		if v7Err.Response == nil {
-			return ""
-		}
-		return v7Err.Response.Header.Get("Cf-Ray")
+	v7Err, ok := asV7Error(err)
+	if !ok || v7Err.Response == nil {
+		return ""
 	}
-	var v0Err interface{ RayID() string }
-	if errors.As(err, &v0Err) {
-		return v0Err.RayID()
-	}
-	return ""
+	return v7Err.Response.Header.Get("Cf-Ray")
 }
 
-// isRequestErrorStatus reports whether v0 returns a RequestError for status:
-// a client error other than 401, 403, 404 and 429.
+// isRequestErrorStatus reports whether status is a client error other than
+// 401, 403, 404 and 429.
 func isRequestErrorStatus(status int) bool {
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:

@@ -7,43 +7,35 @@ SPDX-License-Identifier: MIT
 package cloudflare
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
 	"github.com/cloudflare/cloudflare-go/v7/option"
-	"golang.org/x/time/rate"
 )
 
-// Client calls Cloudflare with one API token, through cloudflare-go v0 (the
-// embedded *cf.API) and v7 (V7Options). Controllers depend on narrow
-// interfaces that *Client satisfies, so tests inject fakes. Classify its
-// errors with IsTerminalError, IsNotFound and IsRateLimit.
+// Client calls Cloudflare with one API token, through cloudflare-go v7's
+// services (V7Options). Controllers depend on narrow interfaces that *Client
+// satisfies, so tests inject fakes. Classify its errors with IsTerminalError,
+// IsNotFound and IsRateLimit.
 type Client struct {
-	*cf.API
-
 	v7 []option.RequestOption
 }
 
-// New returns a Client for token. It refuses only an empty or malformed
-// token: whether Cloudflare accepts it shows on the first call. Both SDKs
-// send through httpClient, whose timeouts and rate limit apply to every
-// request.
+// New returns a Client for token. It refuses only an empty token: whether
+// Cloudflare accepts it shows on the first call. Its requests go through
+// httpClient, whose timeouts and rate limit apply to every request.
 func New(token string) (*Client, error) {
 	return newClient(token, httpClient)
 }
 
-// newClient is New, with the HTTP client both SDKs send their requests
-// through. v0's own limiter is turned off: each Client has one, so it paces
-// nothing but a reconcile's own calls, which the transport does already.
+// newClient is New, with the HTTP client the requests go through.
 func newClient(token string, hc *http.Client) (*Client, error) {
-	api, err := cf.NewWithAPIToken(token, cf.HTTPClient(hc), cf.UsingRateLimit(float64(rate.Inf)))
-	if err != nil {
-		return nil, err
+	if token == "" {
+		return nil, errors.New("API token must not be empty")
 	}
 	return &Client{
-		API: api,
 		v7: []option.RequestOption{
 			option.WithHTTPClient(hc),
 			option.WithEnvironmentProduction(),

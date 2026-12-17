@@ -21,8 +21,8 @@ part from Cloudflare's own description of its API. What Cloudflare does not desc
 
 **Decided (2026-10-13):**
 1. Generated kinds use cloudflare-go **v7** from the start, bringing
-   [SDK decision](../docs/design-notes.md#sdk-decision) step 3 forward for them only. v0.119 is hand-written, with no
-   machine-readable list of its resources and operations to generate from
+   [SDK decision](../docs/design-notes.md#sdk-decision) step 3 forward for them. The SDK line before v7 is
+   hand-written, with no machine-readable list of its resources and operations to generate from
 2. Fields are **opt-out**: a generated kind has every field v7 exposes for it, minus those its entry ignores. The
    output is committed, so each field an SDK bump adds shows up in review
 3. `ManagedRuleset` is built by hand first, as planned (✅); `feat/rulesets-v7` moved its conversion to v7 (✅), and
@@ -46,7 +46,6 @@ part from Cloudflare's own description of its API. What Cloudflare does not desc
 - Immutability can be read off the SDK. The fields kflare made immutable by hand are v7's create-only fields: R2's
   `name` and `locationHint` and the list's `name` are in the create params but not the update params. R2's
   `storageClass` is in `Edit`, so mutable, as Deferred says, and v7 sends the jurisdiction and storage-class headers
-  that v0.119 cannot
 - The OpenAPI spec runs ahead of the SDK (its KV create takes a `mode` that v7.12.0 lacks; v7.13.0 added it, and
   KVNamespace ignores it), and it is not always the live API: its list-name pattern allows uppercase, which Cloudflare
   refuses (10029, see IPList)
@@ -137,13 +136,13 @@ kinds:
 
 | # | Branch | Change | Done when |
 |---|--------|--------|-----------|
-| 1 | `feat/cloudflare-go-v7` | ✅ v7.12.0 next to v0.119: `pkg/cloudflare.Client` carries v7's request options (`V7Options`), from which controllers build the services they call, and `errors.go` also classifies `*cloudflare.Error` (see the [v7 notes](../docs/design-notes.md#sdk-decision)) | Unit tests pass. Nothing uses v7 yet |
+| 1 | `feat/cloudflare-go-v7` | ✅ v7.12.0: `pkg/cloudflare.Client` carries v7's request options (`V7Options`), from which controllers build the services they call, and `errors.go` classifies `*cloudflare.Error` (see the [v7 notes](../docs/design-notes.md#sdk-decision)) | Unit tests pass. Nothing uses v7 yet |
 | 2 | `feat/crud-reconciler` | ✅ The shared CRUD reconciler, with KVNamespace hand-ported onto it and onto v7, whose `Get` ends the list-and-match workaround (see the notes below the table) | KVNamespace's specs (fake adapted) and the live e2e pass |
 | 3 | `feat/generator-types` | ✅ `generator/`: SDK loader, model, `generator.yaml`, types emitter, golden tests, `make codegen` (see the notes below the table) | KVNamespace's regenerated CRD matches the hand-written one, or differs only on purpose |
 | 4 | `feat/generator-openapi` | ✅ `kflare-gen sync-spec`, the committed subset, constraints and hints (see the notes below the table) | Golden tests: the constraints generated for KVNamespace, R2Bucket and IPList match their CRDs, or the entry says why not |
 | 5 | `feat/generator-controllers` | ✅ The controller emitter: descriptor, conversions, drift, RBAC, registration, protection, sample, envtest table (see the notes below the table) | KVNamespace is fully generated and its hand port deleted; its specs and the live e2e pass |
 | 6 | `feat/d1-database-controller` | ✅ `D1Database`, the first new kind, generated end to end (decision 4; see [its section](../docs/design-notes.md#branch-featd1-database-controller)) | Only its entry, any hooks and its live e2e spec are hand-written |
-| 7 | `feat/rulesets-v7` | ✅ The Rulesets foundation on v7: `Phases.Get`, `Rulesets.New` and `Rules.New/Edit/Delete` (with positions) replace the `Raw` calls in `pkg/cloudflare/rulesets.go`; the rule kinds' conversions move to v7 (see the notes below the table) | Rule specs and the live e2e pass, with the rule delete checked live again (v0.119's fails) |
+| 7 | `feat/rulesets-v7` | ✅ The Rulesets foundation on v7: `Phases.Get`, `Rulesets.New` and `Rules.New/Edit/Delete` (with positions) replace the `Raw` calls in `pkg/cloudflare/rulesets.go`; the rule kinds' conversions move to v7 (see the notes below the table) | Rule specs and the live e2e pass, with the rule delete checked live again |
 | 8 | `feat/generator-rule-kinds` | ✅ A rule-kind emitter: the action parameters' types from v7's rule variants (`rulesets.RewriteRuleParam` and siblings) and the `definition` conversion, with `TransformRule` as its first kind (see the notes below the table) | `TransformRule`'s live e2e passes. The other four Rules kinds follow, one PR each |
 
 - **The shared CRUD reconciler as built** (`feat/crud-reconciler`, 2026-10-14): `crudResourceKind[O, A, R]` (the API
@@ -223,17 +222,16 @@ kinds:
   three narrow interfaces (`RulesetPhasesAPI`, `RulesetsAPI`, `RulesetRulesAPI`) that v7's services satisfy, and
   `pkg/cloudflare/rulesets.go` is gone. v7 has a rule type per action, and none shared for `challenge` and
   `js_challenge`, so a kind's conversion fills v7's generic rule, `rulesets.RulesetNewParamsRule`, with v7's typed
-  params for its action (`SkipRuleActionParametersParam`, `ExecuteRuleActionParametersParam`,
-  `BlockRuleRatelimitParam`, ...). `rulesetRuleDefinition` starts it with the fields every kind shares, which PR 8's
-  generated conversions can use too, and the foundation copies it into the generic bodies of `Rules.New` and
-  `Rules.Edit`; a spec fails if an SDK bump gives them a field the copy misses. A position is a map: v7 sends a
-  struct's empty fields as well, and an empty `before` places a rule first. Drift compares the JSON v7 would send with
-  Cloudflare's copy as v7 received it (`JSON.RawJSON()`), and the conversions send what v0 sent: optional fields only
-  when set. The Rulesets fake keeps rules as JSON, reads every request from the JSON v7 sends and answers with v7's
-  types decoded from JSON; the conversion tables pin each kind's JSON. 33 mutations of the sync, the comparison, the
-  request bodies and the conversions were all caught. Live (run `ba4f94`, 15 of 15): idle reconciles wrote nothing,
-  the all-at-once deletion deleted every rule through v7 (v0.119's delete fails on the same answer), kflare deleted the
-  managed phase's emptied entry point, and the manager logged no error
+  params for its action (`SkipRuleActionParametersParam`, `ExecuteRuleActionParametersParam`, `BlockRuleRatelimitParam`,
+  ...). `rulesetRuleDefinition` starts it with the fields every kind shares, which PR 8's generated conversions can use
+  too, and the foundation copies it into the generic bodies of `Rules.New` and `Rules.Edit`; a spec fails if an SDK bump
+  gives them a field the copy misses. A position is a map: v7 sends a struct's empty fields as well, and an empty
+  `before` places a rule first. Drift compares the JSON v7 would send with Cloudflare's copy as v7 received it
+  (`JSON.RawJSON()`), and the conversions send what the hand-written kinds sent: optional fields only when set. The
+  Rulesets fake keeps rules as JSON, reads every request from the JSON v7 sends and answers with v7's types decoded from
+  JSON; the conversion tables pin each kind's JSON. 33 mutations of the sync, the comparison, the request bodies and the
+  conversions were all caught. Live (run `ba4f94`, 15 of 15): idle reconciles wrote nothing, the all-at-once deletion
+  deleted every rule through v7, kflare deleted the managed phase's emptied entry point, and the manager logged no error
 - **The rule kinds as built** (`feat/generator-rule-kinds`, 2026-10-15): `generator.yaml` gained `ruleKinds`. An entry
   names v7's rule type for its action (`rule: rulesets.RewriteRuleParam`), its `phase` or its `types` (the values of an
   immutable `spec.type`, each picking a phase), one sample per type (a resource's spec), field adjustments by path
@@ -624,9 +622,10 @@ kinds:
 - **The hand-written kinds** move onto kflare-gen too (the user, 2026-10-27), each after the capability it needs:
   [Generate every kind](../CLAUDE.md#generate-every-kind). The earlier line that six of them stay hand-written is
   withdrawn
-- **Ruled out:** generating from v0.119 (no machine-readable model); OpenAPI alone with kflare's own wire types (it
-  rebuilds the client v7 already generates from the same spec); Terraform provider schemas, Crossplane's upjet
-  approach (it ties kflare to Terraform's resource model, and the spec already carries Stainless's Terraform hints)
+- **Ruled out:** generating from the SDK line before v7 (no machine-readable model); OpenAPI alone with kflare's own
+  wire types (it rebuilds the client v7 already generates from the same spec); Terraform provider schemas, Crossplane's
+  upjet approach (it ties kflare to Terraform's resource model, and the spec already carries Stainless's Terraform
+  hints)
 
 **Risks:**
 - The OpenAPI spec is not the live API (the list-name pattern above). Generated constraints are a starting point and
@@ -634,5 +633,3 @@ kinds:
   too-strict CRD blocks valid configurations, while a loose one ends in a `TerminalError` with Cloudflare's message
 - SDK major versions rename types. Entries and hooks name SDK types, so a major bump is its own regenerate-and-review
   PR
-- Two SDKs share the binary for a while: two error families, classified alike since PR 1, and two retry setups, each
-  kept at its SDK's defaults (see the v7 notes)

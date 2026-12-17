@@ -32,6 +32,12 @@ linters:
               desc: >-
                 v7's root package grows the manager by a third, and its NewClient reads CLOUDFLARE_* variables.
                 Build the services you call from cloudflare.Client.V7Options instead.
+        cloudflare-go-v0:
+          deny:
+            - pkg: github.com/cloudflare/cloudflare-go$
+              desc: >-
+                cloudflare-go v0 is gone since #134, so that kflare has one SDK, one retry policy and one error type.
+                Call the v7 service instead.
   exclusions:
     generated: lax
     rules:

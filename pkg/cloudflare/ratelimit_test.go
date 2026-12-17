@@ -86,7 +86,6 @@ func testClient(t *testing.T, limits *rateLimiter, api http.RoundTripper, token 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	client.BaseURL = invalidBaseURL
 	return client
 }
 
@@ -110,15 +109,10 @@ func TestRateLimit_ConcurrentCallersStayWithinIt(t *testing.T) {
 
 		start := time.Now()
 		var wg sync.WaitGroup
-		for _, call := range []func(*Client) error{
-			callV7,
-			func(c *Client) error { return getAccount(context.Background(), c) },
-			callV7,
-			func(c *Client) error { return getAccount(context.Background(), c) },
-		} {
+		for range 4 {
 			wg.Go(func() {
 				for time.Since(start) < seconds*time.Second {
-					if err := call(client); err != nil {
+					if err := callV7(client); err != nil {
 						t.Errorf("unexpected error: %v", err)
 						return
 					}
@@ -144,7 +138,7 @@ func TestRateLimit_ClientsOfOneTokenShareABudget(t *testing.T) {
 		const token = "shared-token"
 		limits, api := newRateLimiter(300), &fakeAPI{}
 		for range 2 * burst(300) {
-			if err := getAccount(context.Background(), testClient(t, limits, api, token)); err != nil {
+			if err := callV7(testClient(t, limits, api, token)); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		}
@@ -175,19 +169,14 @@ func TestRateLimit_A429HoldsEveryCallOfItsTokenAndNoOther(t *testing.T) {
 			t.Errorf("v7 took %s over a 429, want it not to sleep for Retry-After", elapsed)
 		}
 
-		for name, call := range map[string]func() error{
-			"v7": func() error { return callV7(client) },
-			"v0": func() error { return getAccount(context.Background(), client) },
-		} {
-			if err := call(); !IsRateLimit(err) {
-				t.Errorf("%s during the hold: err = %v, want a rate limit", name, err)
-			}
-			if got := api.requests(limited); got != 1 {
-				t.Errorf("%s: %d requests reached Cloudflare during the hold, want only the 429", name, got-1)
-			}
+		if err := callV7(client); !IsRateLimit(err) {
+			t.Errorf("during the hold: err = %v, want a rate limit", err)
+		}
+		if got := api.requests(limited); got != 1 {
+			t.Errorf("%d requests reached Cloudflare during the hold, want only the 429", got-1)
 		}
 
-		if err := getAccount(context.Background(), testClient(t, limits, api, other)); err != nil {
+		if err := callV7(testClient(t, limits, api, other)); err != nil {
 			t.Errorf("another token's call: %v", err)
 		}
 		if got := api.requests(other); got != 1 {
@@ -200,25 +189,6 @@ func TestRateLimit_A429HoldsEveryCallOfItsTokenAndNoOther(t *testing.T) {
 		}
 		if got := api.requests(limited); got != 2 {
 			t.Errorf("%d requests with the token, want the 429 and one after the hold", got)
-		}
-	})
-}
-
-// v0 retries a 429 whatever it is told: the hold keeps those retries from
-// reaching Cloudflare, and what the caller sees is still a rate limit.
-func TestRateLimit_V0RetriesOfA429AreNotSent(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const token = "v0-retry-token"
-		api := &fakeAPI{answer: func(string, int) *http.Response { return tooManyRequests("Retry-After", "60") }}
-		err := getAccount(context.Background(), testClient(t, newRateLimiter(DefaultRateLimit), api, token))
-		if !IsRateLimit(err) {
-			t.Fatalf("err = %v, want a rate limit", err)
-		}
-		if IsTerminalError(err) {
-			t.Errorf("err = %v is terminal", err)
-		}
-		if got := api.requests(token); got != 1 {
-			t.Errorf("%d requests reached Cloudflare, want 1", got)
 		}
 	})
 }
@@ -236,15 +206,15 @@ func TestRateLimit_ANearlySpentQuotaHoldsCalls(t *testing.T) {
 		}}
 		limits := newRateLimiter(DefaultRateLimit)
 		client := testClient(t, limits, api, token)
-		if err := getAccount(context.Background(), client); err != nil {
+		if err := callV7(client); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		start := time.Now()
-		if err := getAccount(context.Background(), client); !IsRateLimit(err) {
+		if err := callV7(client); !IsRateLimit(err) {
 			t.Fatalf("err = %v, want the call held", err)
 		}
 		time.Sleep(time.Until(start.Add(30 * time.Second)))
-		if err := getAccount(context.Background(), client); err != nil {
+		if err := callV7(client); err != nil {
 			t.Errorf("after the hold: %v", err)
 		}
 		if got := api.requests(token); got != 2 {
@@ -265,12 +235,11 @@ func TestRateLimit_ACallWaitsOutAShortHold(t *testing.T) {
 			return res
 		}}
 		client := testClient(t, newRateLimiter(DefaultRateLimit), api, token)
-		if err := getAccount(context.Background(), client); err != nil {
+		if err := callV7(client); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		// Two seconds, because v0's retries of a refused call land on 1 and 3.
 		start := time.Now()
-		if err := getAccount(context.Background(), client); err != nil {
+		if err := callV7(client); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if elapsed := time.Since(start); elapsed != 2*time.Second {
@@ -289,7 +258,7 @@ func TestRateLimit_ACallFailsRatherThanWaitLong(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		start := time.Now()
-		err := getAccount(context.Background(), client)
+		err := callV7(client)
 		if !IsRateLimit(err) {
 			t.Fatalf("err = %v, want a rate limit", err)
 		}
@@ -297,7 +266,7 @@ func TestRateLimit_ACallFailsRatherThanWaitLong(t *testing.T) {
 			t.Errorf("err = %v holds the token", err)
 		}
 		if elapsed := time.Since(start); elapsed > maxCallWait {
-			t.Errorf("the call took %s, want at most %s: v0's retries only", elapsed, maxCallWait)
+			t.Errorf("the call took %s, want at most %s", elapsed, maxCallWait)
 		}
 		if got := api.requests(token); got != 1 {
 			t.Errorf("%d requests reached Cloudflare, want 1", got)
@@ -393,7 +362,7 @@ func TestRateLimit_Off(t *testing.T) {
 		client := testClient(t, limits, api, token)
 		start := time.Now()
 		for range 999 {
-			if err := getAccount(context.Background(), client); err != nil {
+			if err := callV7(client); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		}
@@ -409,7 +378,7 @@ func TestRateLimit_Off(t *testing.T) {
 			t.Fatalf("err = %v, want a rate limit", err)
 		}
 		held := time.Now()
-		if err := getAccount(context.Background(), client); !IsRateLimit(err) {
+		if err := callV7(client); !IsRateLimit(err) {
 			t.Errorf("err = %v, want Cloudflare's hold kept with the pacing off", err)
 		}
 		wait, reason := budget.admit(Admission{Account: "a"}, time.Now())

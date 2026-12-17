@@ -29,6 +29,12 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
   uploads: a Worker an earlier release uploaded is not uploaded again. A failed call reports v7's error message, and
   is retried as the other kinds' calls are.
 
+### Removed
+
+- cloudflare-go v0.119, which kflare carried next to v7: every kind calls Cloudflare through v7 now, with one retry
+  policy and one error type ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). Nothing changes in
+  manifests or in what kflare sends Cloudflare.
+
 ## v0.6.5 (alpha)
 
 The fifteenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. It stops a

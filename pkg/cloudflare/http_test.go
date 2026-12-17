@@ -37,12 +37,7 @@ func (f transportFunc) RoundTrip(req *http.Request) (*http.Response, error) { re
 // code under test bypasses the transport they set up.
 const invalidBaseURL = "https://api.kflare.invalid/client/v4"
 
-// getAccount calls v0, and getNamespace v7, the way the controllers do.
-func getAccount(ctx context.Context, client *Client) error {
-	_, _, err := client.API.Account(ctx, "account-id")
-	return err
-}
-
+// getNamespace calls v7 the way the controllers do.
 func getNamespace(ctx context.Context, client *Client, opts ...option.RequestOption) error {
 	var params kv.NamespaceGetParams
 	params.AccountID.Value, params.AccountID.Present = "account-id", true
@@ -84,7 +79,7 @@ func expectTimeout(t *testing.T, err error, start time.Time) {
 	}
 }
 
-func TestNew_SendsBothSDKsThroughHTTPClient(t *testing.T) {
+func TestNew_SendsThroughHTTPClient(t *testing.T) {
 	original := httpClient.Transport
 	t.Cleanup(func() { httpClient.Transport = original })
 	var paths []string
@@ -103,14 +98,10 @@ func TestNew_SendsBothSDKsThroughHTTPClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	client.BaseURL = invalidBaseURL
-	if err := getAccount(context.Background(), client); err != nil {
-		t.Fatalf("v0: %v", err)
-	}
 	if err := getNamespace(context.Background(), client, option.WithBaseURL(invalidBaseURL+"/")); err != nil {
-		t.Fatalf("v7: %v", err)
+		t.Fatalf("unexpected error: %v", err)
 	}
-	want := []string{"/client/v4/accounts/account-id", "/client/v4/accounts/account-id/storage/kv/namespaces/ns-id"}
+	want := []string{"/client/v4/accounts/account-id/storage/kv/namespaces/ns-id"}
 	if strings.Join(paths, " ") != strings.Join(want, " ") {
 		t.Errorf("httpClient sent %q, want %q", paths, want)
 	}
@@ -184,34 +175,17 @@ func TestNewClient_ServerThatNeverAnswers(t *testing.T) {
 	timeouts := testTimeouts
 	timeouts.responseHeader = 200 * time.Millisecond
 
-	t.Run("v0", func(t *testing.T) {
-		srv, requests := silentServer(t)
-		client, err := newClient("test-token-value", newHTTPClient(timeouts))
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		client.BaseURL = srv.URL + "/client/v4"
-		start := time.Now()
-		expectTimeout(t, getAccount(callContext(t), client), start)
-		// v0 returns a timeout at once, without its retries.
-		if got := requests.Load(); got != 1 {
-			t.Errorf("v0 sent %d requests, want 1", got)
-		}
-	})
-
-	t.Run("v7", func(t *testing.T) {
-		srv, requests := silentServer(t)
-		client, err := newClient("test-token-value", newHTTPClient(timeouts))
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		start := time.Now()
-		expectTimeout(t, getNamespace(callContext(t), client, option.WithBaseURL(srv.URL+"/client/v4/")), start)
-		// v7 retries a request that timed out twice, each attempt bounded.
-		if got := requests.Load(); got != 3 {
-			t.Errorf("v7 sent %d requests, want 3", got)
-		}
-	})
+	srv, requests := silentServer(t)
+	client, err := newClient("test-token-value", newHTTPClient(timeouts))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	start := time.Now()
+	expectTimeout(t, getNamespace(callContext(t), client, option.WithBaseURL(srv.URL+"/client/v4/")), start)
+	// v7 retries a request that timed out twice, each attempt bounded.
+	if got := requests.Load(); got != 3 {
+		t.Errorf("v7 sent %d requests, want 3", got)
+	}
 }
 
 func TestNewHTTPClient_TLSHandshakeTimeout(t *testing.T) {
@@ -411,9 +385,8 @@ func TestNew_HonorsTheProxyEnvironment(t *testing.T) {
 		return
 	}
 
-	// A proxy that records where each tunnel is to go, and refuses it. The
-	// SDKs retry a refusal, so the proxy records only what the test has not
-	// yet read.
+	// A proxy that records where a tunnel is to go, and refuses it. v7
+	// retries a refusal, so the proxy records only the first.
 	connects := make(chan string, 1)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
@@ -432,35 +405,19 @@ func TestNew_HonorsTheProxyEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	client.BaseURL = invalidBaseURL
-	for _, c := range []struct {
-		sdk  string
-		call func(context.Context) error
-	}{
-		{"v0", func(ctx context.Context) error { return getAccount(ctx, client) }},
-		{"v7", func(ctx context.Context) error {
-			return getNamespace(ctx, client, option.WithBaseURL(invalidBaseURL+"/"))
-		}},
-	} {
-		ctx, cancel := context.WithCancel(context.Background())
-		errs := make(chan error, 1)
-		go func() { errs <- c.call(ctx) }()
-		select {
-		case host := <-connects:
-			if host != "api.kflare.invalid:443" {
-				t.Errorf("%s: the proxy was asked for %q, want api.kflare.invalid:443", c.sdk, host)
-			}
-		case <-time.After(10 * time.Second):
-			t.Errorf("%s: no request reached the proxy", c.sdk)
+	ctx, cancel := context.WithCancel(context.Background())
+	errs := make(chan error, 1)
+	go func() { errs <- getNamespace(ctx, client, option.WithBaseURL(invalidBaseURL+"/")) }()
+	select {
+	case host := <-connects:
+		if host != "api.kflare.invalid:443" {
+			t.Errorf("the proxy was asked for %q, want api.kflare.invalid:443", host)
 		}
-		cancel()
-		if err := <-errs; err == nil {
-			t.Errorf("%s: the call succeeded through a proxy that refuses every tunnel", c.sdk)
-		}
-		// Forget what a retry recorded before the cancel stopped the SDK.
-		select {
-		case <-connects:
-		default:
-		}
+	case <-time.After(10 * time.Second):
+		t.Error("no request reached the proxy")
+	}
+	cancel()
+	if err := <-errs; err == nil {
+		t.Error("the call succeeded through a proxy that refuses every tunnel")
 	}
 }
