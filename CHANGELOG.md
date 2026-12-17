@@ -12,6 +12,20 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+### Added
+
+- A `WorkerScript` binds an R2 bucket in any jurisdiction: an `r2BucketRef` that names an `R2Bucket` in `eu`, `us`,
+  `fedramp` or `fedramp-high` uploads with it, where it reported `R2BucketJurisdictionUnsupported`
+  ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). The reason is gone, and so is its line in the Argo
+  CD and Flux health checks in [deploy.md](docs/deploy.md#health-checks-in-argo-cd-and-flux).
+
+### Changed
+
+- `WorkerScript` uploads, lists and deletes Workers through cloudflare-go v7
+  ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). Its manifests stay the same, and so does what it
+  uploads: a Worker an earlier release uploaded is not uploaded again. A failed call reports v7's error message, and
+  is retried as the other kinds' calls are.
+
 ## v0.6.5 (alpha)
 
 The fifteenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. It stops a

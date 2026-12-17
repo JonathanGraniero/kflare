@@ -30,7 +30,6 @@ local needsPerson = {
   SecretNamespaceNotAllowed = true,
   AccountMismatch = true,
   InvalidAllowedNamespaces = true,
-  R2BucketJurisdictionUnsupported = true,
   BindingSecretNotAllowed = true,
   -- A Secret or ConfigMap exists but lacks the key the spec names
   TokenKeyMissing = true,

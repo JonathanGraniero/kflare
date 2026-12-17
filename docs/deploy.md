@@ -234,7 +234,7 @@ or is missing, against the adoption policy (`AlreadyExists`, `NotFound`, `Invali
 resource's object differs from its spec, or cannot be observed (`DriftDetected`, `ObserveNotSupported`,
 `InvalidManagementPolicy`); a setting is wrong
 (`AccountNotAllowed`, `ZoneReferenceNotAllowed`, `AccountMismatch`, `InvalidAllowedNamespaces`,
-`R2BucketJurisdictionUnsupported`, `TokenKeyMissing`, `ScriptKeyMissing`, `BindingSecretKeyMissing`); a Worker's
+`TokenKeyMissing`, `ScriptKeyMissing`, `BindingSecretKeyMissing`); a Worker's
 secret binding names an account's token Secret (`BindingSecretNotAllowed`); the account, or a resource referenced,
 is outside what the installation watches (`NotWatched`), or a Secret is in a namespace where it may not use Secrets
 (`SecretNamespaceNotAllowed`). kflare retries any other reason, or waits for what it names to appear or become ready.
@@ -294,7 +294,6 @@ data:
           SecretNamespaceNotAllowed = true,
           AccountMismatch = true,
           InvalidAllowedNamespaces = true,
-          R2BucketJurisdictionUnsupported = true,
           BindingSecretNotAllowed = true,
           -- A Secret or ConfigMap exists but lacks the key the spec names
           TokenKeyMissing = true,
@@ -493,7 +492,7 @@ spec:
         status.conditions.exists(c, c.type == 'Ready' && c.status == 'False' && c.observedGeneration ==
         metadata.generation && c.reason in ['TerminalError', 'InvalidToken', 'TokenExpired', 'TokenDisabled',
         'AccountNotAllowed', 'ZoneReferenceNotAllowed', 'NotWatched', 'SecretNamespaceNotAllowed',
-        'AccountMismatch', 'InvalidAllowedNamespaces', 'R2BucketJurisdictionUnsupported',
+        'AccountMismatch', 'InvalidAllowedNamespaces',
         'BindingSecretNotAllowed', 'TokenKeyMissing', 'ScriptKeyMissing', 'BindingSecretKeyMissing',
         'AlreadyExists', 'NotFound', 'InvalidAdoptionPolicy',
         'DriftDetected', 'ObserveNotSupported', 'InvalidManagementPolicy',
@@ -523,7 +522,7 @@ spec:
         status.conditions.exists(c, c.type == 'Ready' && c.status == 'False' && c.observedGeneration ==
         metadata.generation && c.reason in ['TerminalError', 'InvalidToken', 'TokenExpired', 'TokenDisabled',
         'AccountNotAllowed', 'ZoneReferenceNotAllowed', 'NotWatched', 'SecretNamespaceNotAllowed',
-        'AccountMismatch', 'InvalidAllowedNamespaces', 'R2BucketJurisdictionUnsupported',
+        'AccountMismatch', 'InvalidAllowedNamespaces',
         'BindingSecretNotAllowed', 'TokenKeyMissing', 'ScriptKeyMissing', 'BindingSecretKeyMissing',
         'AlreadyExists', 'NotFound', 'InvalidAdoptionPolicy',
         'DriftDetected', 'ObserveNotSupported', 'InvalidManagementPolicy',
@@ -2097,7 +2096,6 @@ kubectl -n kflare logs -l app.kubernetes.io/name=kflare --prefix --tail=-1   # t
 | `KVNamespaceNotFound`, `KVNamespaceNotReady` | A WorkerScript's `kvNamespaceRef` names a missing or not-yet-ready KVNamespace | Check the KVNamespace; it must use the Worker's account |
 | `NameConflict` | Another `R2Bucket` already manages a bucket with this name in the same Cloudflare account and jurisdiction, another `IPList` a list with this name, another `D1Database` a database with this name, or the account has a list of another kind with this name | Keep one R2Bucket per bucket, one IPList per list and one D1Database per database; list names are unique across list kinds. After a rename, the new resource reports it until the old one is deleted ([Renaming a resource](#renaming-a-resource)) |
 | `R2BucketNotFound`, `R2BucketNotReady` | A WorkerScript's `r2BucketRef` names a missing or not-yet-ready R2Bucket | Check the R2Bucket; it must use the Worker's account |
-| `R2BucketJurisdictionUnsupported` | A WorkerScript's `r2BucketRef` names an R2Bucket outside the default jurisdiction, which kflare cannot bind yet | Bind a bucket in the default jurisdiction |
 | `ScriptConfigMapNotFound`, `ScriptKeyMissing` | A WorkerScript's `scriptConfigMapRef` names a missing ConfigMap, or a key that is missing or empty in it | Fix the ConfigMap or the reference |
 | `BindingSecretNotFound`, `BindingSecretKeyMissing` | A WorkerScript binding's `secretKeyRef` names a missing Secret, or a key that is missing or empty in it | Fix the Secret or the reference |
 | `BindingSecretNotAllowed` | A WorkerScript binding's `secretKeyRef` names a `CloudflareAccount`'s token Secret: one an account's `spec.tokenSecretRef` names, or one that still carries `kflare.dev/token-protection`. A Worker's code can hand out what it binds, so kflare neither reads the Secret for the binding nor uploads the Worker | Keep the binding's value in a Secret of its own. A Worker that calls Cloudflare's API gets a token of its own, with only the permissions it needs |

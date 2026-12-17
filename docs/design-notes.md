@@ -714,11 +714,15 @@ work unchanged.
   created again under the same name (while it was gone the Worker threw error 1101). The binding hash is therefore the
   bucket name only, unlike KV where a recreated namespace has a new ID
 - Needs the account-level **Workers R2 Storage: Edit** permission
+- A WorkerScript binds a bucket in any jurisdiction since its move onto v7 (#134): an `r2BucketRef` binding sends its
+  R2Bucket's jurisdiction, unless it is the default one, which keeps the upload hash earlier releases stored. Not tried
+  live: the test account has no R2 subscription (#193). The upload goes through v7's `ScriptService.Update` with a
+  multipart body of kflare's own (`workerScriptService.Upload`), the one v0.119 sent: v7.16.0 writes the metadata as
+  form fields (`metadata.bindings.0.name`, `files.0`), where Cloudflare reads a `metadata` part of JSON. A spec reads
+  the upload off the wire. v7.16.0 also panics decoding a Worker's settings whose `placement` is `{}`, which the live
+  spec reads around (`option.WithResponseBodyInto`)
 
 **Not supported yet:**
-- A WorkerScript binding of a bucket outside the default jurisdiction: WorkerScript uploads through cloudflare-go
-  v0.119, whose Worker R2 binding has no `jurisdiction` field, so it refuses one (`R2BucketJurisdictionUnsupported`)
-  until it moves onto v7 (Generate every kind, PR 20)
 - Bucket configuration that Terraform models as separate resources: CORS, lifecycle rules, custom domains and the
   r2.dev public URL, event notifications, bucket locks, Sippy
 
