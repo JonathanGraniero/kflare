@@ -12,6 +12,12 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+### Changed
+
+- `Zone` calls Cloudflare through cloudflare-go v7, as every kind but `WorkerScript` does now
+  ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). Its manifests and what it sends Cloudflare stay
+  the same; a failed call reports v7's error message, and is retried as the other kinds' calls are.
+
 ## v0.6.5 (alpha)
 
 The fifteenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. It stops a
