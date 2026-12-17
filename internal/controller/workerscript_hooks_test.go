@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
+	"github.com/cloudflare/cloudflare-go/v7/workers"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -36,10 +36,10 @@ type countingWorkers struct {
 	uploads *atomic.Int64
 }
 
-func (w countingWorkers) UploadWorker(ctx context.Context, rc *cf.ResourceContainer,
-	params cf.CreateWorkerParams) (cf.WorkerScriptResponse, error) {
+func (w countingWorkers) Upload(ctx context.Context, accountID, scriptName string,
+	upload workerScriptUpload) (*workers.ScriptUpdateResponse, error) {
 	w.uploads.Add(1)
-	return w.fakeWorkerScriptAPI.UploadWorker(ctx, rc, params)
+	return w.fakeWorkerScriptAPI.Upload(ctx, accountID, scriptName, upload)
 }
 
 var _ = Describe("WorkerScript hooks", func() {
@@ -114,7 +114,9 @@ var _ = Describe("WorkerScript hooks", func() {
 		ws := secretBound("api-key")
 		first := map[string]string{}
 		Expect(resolveWorkerUpload(ctx, k8sClient, ws, first)).To(BeNil())
-		Expect(workerUpload(ws, first).Bindings["API_KEY"]).To(Equal(cf.WorkerSecretTextBinding{Text: "value"}))
+		upload, err := readWorkerUpload(ws.Spec.Name, workerUpload(ws, first))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(upload.Bindings["API_KEY"]).To(Equal(fakeWorkerBinding{Type: "secret_text", Text: "value"}))
 
 		secret.Labels = map[string]string{"touched": "true"}
 		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
@@ -244,9 +246,8 @@ var _ = Describe("WorkerScript hooks", func() {
 		})
 
 		uploads := &atomic.Int64{}
-		api := countingWorkers{&fakeWorkerScriptAPI{uploadResp: cf.WorkerScriptResponse{WorkerScript: cf.WorkerScript{
-			WorkerMetaData: cf.WorkerMetaData{ID: "ws-hooks", ETAG: "etag", ModifiedOn: time.Now()},
-		}}}, uploads}
+		api := countingWorkers{&fakeWorkerScriptAPI{uploadResp: workers.ScriptUpdateResponse{
+			ID: "ws-hooks", Etag: "etag", ModifiedOn: time.Now()}}, uploads}
 		startManager(ctx, func(mgr manager.Manager) error {
 			return (&WorkerScriptReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 				NewWorkerScriptAPI: func(string) (WorkerScriptAPI, error) { return api, nil }}).SetupWithManager(mgr)

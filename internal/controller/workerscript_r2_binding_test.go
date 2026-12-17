@@ -10,7 +10,7 @@ import (
 	"context"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
+	"github.com/cloudflare/cloudflare-go/v7/workers"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -73,9 +73,8 @@ var _ = Describe("WorkerScript r2BucketRef bindings", func() {
 	}
 
 	BeforeEach(func() {
-		fake = &fakeWorkerScriptAPI{uploadResp: cf.WorkerScriptResponse{WorkerScript: cf.WorkerScript{
-			WorkerMetaData: cf.WorkerMetaData{ID: "wsr2-script", ETAG: "etag", ModifiedOn: uploadedAt},
-		}}}
+		fake = &fakeWorkerScriptAPI{uploadResp: workers.ScriptUpdateResponse{
+			ID: "wsr2-script", Etag: "etag", ModifiedOn: uploadedAt}}
 		r = &WorkerScriptReconciler{
 			Client: k8sClient, Scheme: k8sClient.Scheme(),
 			NewWorkerScriptAPI: func(string) (WorkerScriptAPI, error) { return fake, nil },
@@ -134,9 +133,6 @@ var _ = Describe("WorkerScript r2BucketRef bindings", func() {
 		Entry("when the R2Bucket is missing", func() {}, "R2BucketNotFound"),
 		Entry("when the R2Bucket is not ready", func() { createR2(accountName, false) }, "R2BucketNotReady"),
 		Entry("when the R2Bucket is in another account", func() { createR2("wsr2-other-account", true) }, "AccountMismatch"),
-		Entry("when the R2Bucket is in a jurisdiction other than the default", func() {
-			createR2In(accountName, "eu", true)
-		}, "R2BucketJurisdictionUnsupported"),
 	)
 
 	It("waits without uploading while the R2Bucket is outside its installation's selector", func() {
@@ -158,8 +154,49 @@ var _ = Describe("WorkerScript r2BucketRef bindings", func() {
 		_, err := reconcileWorker()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(fake.uploads).To(HaveLen(1))
-		Expect(fake.uploads[0].Bindings).To(HaveKeyWithValue("ASSETS", cf.WorkerR2BucketBinding{BucketName: bucketName}))
+		Expect(fake.uploads[0].Bindings).To(HaveKeyWithValue("ASSETS",
+			fakeWorkerBinding{Type: "r2_bucket", BucketName: bucketName}))
 		Expect(readyReason()).To(Equal("Synced"))
+	})
+
+	It("hashes a bucket in the default jurisdiction as earlier releases did, so that an upgrade uploads nothing", func() {
+		createR2(accountName, true)
+		byRef := getWorker()
+		refs := map[string]string{}
+		Expect(resolveWorkerUpload(ctx, k8sClient, byRef, refs)).To(BeNil())
+		// Earlier releases hashed a bucket bound by ref as one bound by name.
+		byName := byRef.DeepCopy()
+		byName.Spec.Bindings[0] = cloudflarev1alpha1.WorkerBinding{Name: "ASSETS", R2BucketName: new(bucketName)}
+		named := map[string]string{}
+		Expect(resolveWorkerUpload(ctx, k8sClient, byName, named)).To(BeNil())
+		Expect(refs[workerHashValue]).To(Equal(named[workerHashValue]))
+		Expect(refs).NotTo(HaveKey(workerBindingJurisdiction("ASSETS")))
+	})
+
+	It("binds a bucket in another jurisdiction, and uploads again only if it changes", func() {
+		createR2In(accountName, "eu", true)
+		_, err := reconcileWorker()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fake.uploads).To(HaveLen(1))
+		Expect(fake.uploads[0].Bindings).To(HaveKeyWithValue("ASSETS",
+			fakeWorkerBinding{Type: "r2_bucket", BucketName: bucketName, Jurisdiction: "eu"}))
+		Expect(readyReason()).To(Equal("Synced"))
+		euHash := getWorker().Status.AppliedHash
+
+		_, err = reconcileWorker()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fake.uploads).To(HaveLen(1), "nothing changed")
+
+		// A bucket's jurisdiction cannot change, so the R2Bucket is deleted and
+		// created again in the default one.
+		forceDelete(ctx, &cloudflarev1alpha1.R2Bucket{}, r2Key)
+		createR2(accountName, true)
+		_, err = reconcileWorker()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fake.uploads).To(HaveLen(2))
+		Expect(fake.uploads[1].Bindings).To(HaveKeyWithValue("ASSETS",
+			fakeWorkerBinding{Type: "r2_bucket", BucketName: bucketName}))
+		Expect(getWorker().Status.AppliedHash).NotTo(Equal(euHash))
 	})
 
 	It("does not upload again when the bucket is recreated under the same name", func() {
@@ -167,7 +204,7 @@ var _ = Describe("WorkerScript r2BucketRef bindings", func() {
 		_, err := reconcileWorker()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(fake.uploads).To(HaveLen(1))
-		fake.workers = []cf.WorkerMetaData{{ID: "wsr2-script", ModifiedOn: uploadedAt}}
+		fake.workers = []workerScriptObject{{ID: "wsr2-script", ModifiedOn: uploadedAt}}
 
 		setR2BucketCreated(ctx, r2Key, time.Date(2026, 10, 7, 15, 0, 0, 0, time.UTC))
 		_, err = reconcileWorker()

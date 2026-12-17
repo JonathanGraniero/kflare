@@ -464,7 +464,6 @@ var readyReasons = []struct {
 	{"False", "R2BucketNotFound", ArgoCDProgressing},
 	{"False", "R2BucketNotReady", ArgoCDProgressing},
 	{"False", "AccountMismatch", ArgoCDDegraded},
-	{"False", "R2BucketJurisdictionUnsupported", ArgoCDDegraded},
 
 	// A WorkerScript's script and bindings.
 	{"False", "ScriptConfigMapNotFound", ArgoCDProgressing},

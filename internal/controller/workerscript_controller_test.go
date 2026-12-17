@@ -10,10 +10,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
+	"github.com/cloudflare/cloudflare-go/v7/option"
+	"github.com/cloudflare/cloudflare-go/v7/packages/pagination"
+	"github.com/cloudflare/cloudflare-go/v7/workers"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -28,63 +32,134 @@ import (
 	"github.com/JonathanGraniero/kflare/pkg/reconciler"
 )
 
-// fakeWorkerScriptAPI is a test double for WorkerScriptAPI. Like
-// cloudflare-go, every method rejects a resource container that is not
-// account-level.
-type fakeWorkerScriptAPI struct {
-	uploadResp cf.WorkerScriptResponse
-	uploadErr  error
-	uploads    []cf.CreateWorkerParams
+// fakeWorkerUpload is an upload as Cloudflare reads it: the script's file
+// part, and the metadata's JSON, its bindings by name.
+type fakeWorkerUpload struct {
+	ScriptName, Script string
+	Module             bool
+	CompatibilityDate  string
+	CompatibilityFlags []string
+	Bindings           map[string]fakeWorkerBinding
+}
 
-	workers []cf.WorkerMetaData
+// fakeWorkerBinding is a binding of an upload's metadata.
+type fakeWorkerBinding struct {
+	Type         string `json:"type"`
+	Text         string `json:"text,omitempty"`
+	NamespaceID  string `json:"namespace_id,omitempty"`
+	BucketName   string `json:"bucket_name,omitempty"`
+	Jurisdiction string `json:"jurisdiction,omitempty"`
+}
+
+// readWorkerUpload reads upload as Cloudflare would: its metadata from the
+// JSON cloudflare-go v7 writes of it. Like Cloudflare, it refuses an upload
+// whose metadata names neither a main module nor a body part, or whose syntax
+// is not the one the script is sent as.
+func readWorkerUpload(scriptName string, upload workerScriptUpload) (fakeWorkerUpload, error) {
+	data, err := upload.metadata.MarshalJSON()
+	if err != nil {
+		return fakeWorkerUpload{}, err
+	}
+	var metadata struct {
+		MainModule         string   `json:"main_module"`
+		BodyPart           string   `json:"body_part"`
+		CompatibilityDate  string   `json:"compatibility_date"`
+		CompatibilityFlags []string `json:"compatibility_flags"`
+		Bindings           []struct {
+			Name string `json:"name"`
+			fakeWorkerBinding
+		} `json:"bindings"`
+	}
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return fakeWorkerUpload{}, err
+	}
+	if (metadata.MainModule != "") == (metadata.BodyPart != "") || (metadata.MainModule != "") != upload.module {
+		return fakeWorkerUpload{}, fmt.Errorf("main module %q and body part %q for a script sent as a module: %t",
+			metadata.MainModule, metadata.BodyPart, upload.module)
+	}
+	result := fakeWorkerUpload{ScriptName: scriptName, Script: upload.script, Module: upload.module,
+		CompatibilityDate: metadata.CompatibilityDate, CompatibilityFlags: metadata.CompatibilityFlags,
+		Bindings: map[string]fakeWorkerBinding{}}
+	for _, b := range metadata.Bindings {
+		result.Bindings[b.Name] = b.fakeWorkerBinding
+	}
+	return result, nil
+}
+
+// fakeWorkerScriptAPI is a test double for WorkerScriptAPI. Like
+// cloudflare-go v7, every method refuses a call without an account.
+type fakeWorkerScriptAPI struct {
+	uploadResp workers.ScriptUpdateResponse
+	uploadErr  error
+	uploads    []fakeWorkerUpload
+
+	workers []workerScriptObject
 	listErr error
 
 	deleteErr error
 	deletes   []string
 
-	// accountIDs records the resource container identifier of every call.
+	// accountIDs records the account of every call.
 	accountIDs []string
 	// calls records the method names in call order.
 	calls []string
 }
 
-func (f *fakeWorkerScriptAPI) record(rc *cf.ResourceContainer, method string) error {
-	f.accountIDs = append(f.accountIDs, rc.Identifier)
+func (f *fakeWorkerScriptAPI) record(accountID, method string) error {
+	f.accountIDs = append(f.accountIDs, accountID)
 	f.calls = append(f.calls, method)
-	if rc.Level != cf.AccountRouteLevel {
-		return cf.ErrRequiredAccountLevelResourceContainer
+	if accountID == "" {
+		return errors.New("missing required account_id parameter")
 	}
 	return nil
 }
 
-func (f *fakeWorkerScriptAPI) UploadWorker(_ context.Context, rc *cf.ResourceContainer, params cf.CreateWorkerParams) (cf.WorkerScriptResponse, error) {
-	if err := f.record(rc, "UploadWorker"); err != nil {
-		return cf.WorkerScriptResponse{}, err
+func (f *fakeWorkerScriptAPI) Upload(_ context.Context, accountID, scriptName string,
+	sent workerScriptUpload) (*workers.ScriptUpdateResponse, error) {
+	if err := f.record(accountID, "Upload"); err != nil {
+		return nil, err
 	}
-	f.uploads = append(f.uploads, params)
+	upload, err := readWorkerUpload(scriptName, sent)
+	if err != nil {
+		return nil, err
+	}
+	f.uploads = append(f.uploads, upload)
 	if f.uploadErr != nil {
-		return cf.WorkerScriptResponse{}, f.uploadErr
+		return nil, f.uploadErr
 	}
 	// The account lists the Worker from now on, as uploaded.
-	uploaded := cf.WorkerMetaData{ID: params.ScriptName, ETAG: f.uploadResp.ETAG, ModifiedOn: f.uploadResp.ModifiedOn}
-	f.workers = append(slices.DeleteFunc(f.workers, func(w cf.WorkerMetaData) bool { return w.ID == params.ScriptName }),
+	resp := f.uploadResp
+	uploaded := workerScriptObject{ID: scriptName, Etag: resp.Etag, ModifiedOn: resp.ModifiedOn}
+	f.workers = append(slices.DeleteFunc(f.workers, func(w workerScriptObject) bool { return w.ID == scriptName }),
 		uploaded)
-	return f.uploadResp, nil
+	return &resp, nil
 }
 
-func (f *fakeWorkerScriptAPI) ListWorkers(_ context.Context, rc *cf.ResourceContainer, _ cf.ListWorkersParams) (cf.WorkerListResponse, *cf.ResultInfo, error) {
-	if err := f.record(rc, "ListWorkers"); err != nil {
-		return cf.WorkerListResponse{}, &cf.ResultInfo{}, err
+func (f *fakeWorkerScriptAPI) List(_ context.Context, params workers.ScriptListParams,
+	_ ...option.RequestOption) (*pagination.SinglePage[workers.ScriptListResponse], error) {
+	if err := f.record(params.AccountID.Value, "List"); err != nil {
+		return nil, err
 	}
-	return cf.WorkerListResponse{WorkerList: f.workers}, &cf.ResultInfo{}, f.listErr
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	page := &pagination.SinglePage[workers.ScriptListResponse]{}
+	for _, w := range f.workers {
+		page.Result = append(page.Result, workers.ScriptListResponse{ID: w.ID, Etag: w.Etag, ModifiedOn: w.ModifiedOn})
+	}
+	return page, nil
 }
 
-func (f *fakeWorkerScriptAPI) DeleteWorker(_ context.Context, rc *cf.ResourceContainer, params cf.DeleteWorkerParams) error {
-	if err := f.record(rc, "DeleteWorker"); err != nil {
-		return err
+func (f *fakeWorkerScriptAPI) Delete(_ context.Context, scriptName string, params workers.ScriptDeleteParams,
+	_ ...option.RequestOption) (*workers.ScriptDeleteResponse, error) {
+	if err := f.record(params.AccountID.Value, "Delete"); err != nil {
+		return nil, err
 	}
-	f.deletes = append(f.deletes, params.ScriptName)
-	return f.deleteErr
+	f.deletes = append(f.deletes, scriptName)
+	if f.deleteErr != nil {
+		return nil, f.deleteErr
+	}
+	return new(workers.ScriptDeleteResponse), nil
 }
 
 // reconcilerWithFakeWorkerScriptAPI returns a WorkerScriptReconciler wired to a pre-built fake.
@@ -118,17 +193,15 @@ var _ = Describe("WorkerScript Controller", func() {
 	uploadedAtStr := "2026-10-03T02:13:10.984591Z"
 
 	notFoundErr := func() error {
-		v := cf.NewNotFoundError(&cf.Error{StatusCode: 404, Type: cf.ErrorTypeNotFound})
-		return &v
+		return v7APIError(http.MethodDelete, "accounts/"+fakeAcctID+"/workers/scripts/"+scriptName,
+			http.StatusNotFound, 10007, "workers.api.error.script_not_found")
 	}
 	terminalErr := func() error {
-		v := cf.NewAuthorizationError(&cf.Error{StatusCode: 403, Type: cf.ErrorTypeAuthorization})
-		return &v
+		return v7APIError(http.MethodPut, "accounts/"+fakeAcctID+"/workers/scripts/"+scriptName,
+			http.StatusForbidden, 10000, "Authentication error")
 	}
-	uploadResp := func(etag string, modified time.Time) cf.WorkerScriptResponse {
-		return cf.WorkerScriptResponse{WorkerScript: cf.WorkerScript{
-			WorkerMetaData: cf.WorkerMetaData{ID: scriptName, ETAG: etag, ModifiedOn: modified},
-		}}
+	uploadResp := func(etag string, modified time.Time) workers.ScriptUpdateResponse {
+		return workers.ScriptUpdateResponse{ID: scriptName, Etag: etag, ModifiedOn: modified}
 	}
 
 	createAccount := func(ready bool) {
@@ -166,7 +239,7 @@ var _ = Describe("WorkerScript Controller", func() {
 			AccountRef: corev1.LocalObjectReference{Name: accountName},
 			WorkerScriptSpecExtras: cloudflarev1alpha1.WorkerScriptSpecExtras{
 				Name:               scriptName,
-				Script:             cf.StringPtr(inlineCode),
+				Script:             new(inlineCode),
 				CompatibilityDate:  "2024-09-23",
 				CompatibilityFlags: []string{"nodejs_compat"},
 				Bindings: []cloudflarev1alpha1.WorkerBinding{
@@ -326,20 +399,20 @@ var _ = Describe("WorkerScript Controller", func() {
 
 			// It lists first: a Worker with the name that it did not upload is not
 			// its to replace.
-			Expect(fake.calls).To(Equal([]string{"ListWorkers", "UploadWorker"}))
+			Expect(fake.calls).To(Equal([]string{"List", "Upload"}))
 			Expect(fake.accountIDs).To(HaveEach(fakeAcctID))
 			Expect(fake.uploads).To(HaveLen(1))
-			Expect(fake.uploads[0]).To(Equal(cf.CreateWorkerParams{
+			Expect(fake.uploads[0]).To(Equal(fakeWorkerUpload{
 				ScriptName:         scriptName,
 				Script:             inlineCode,
 				Module:             true,
 				CompatibilityDate:  "2024-09-23",
 				CompatibilityFlags: []string{"nodejs_compat"},
-				Bindings: map[string]cf.WorkerBinding{
-					"GREETING": cf.WorkerPlainTextBinding{Text: "hello"},
-					"API_KEY":  cf.WorkerSecretTextBinding{Text: "s3cr3t-value"},
-					"CACHE":    cf.WorkerKvNamespaceBinding{NamespaceID: "kv-123"},
-					"BUCKET":   cf.WorkerR2BucketBinding{BucketName: "assets"},
+				Bindings: map[string]fakeWorkerBinding{
+					"GREETING": {Type: "plain_text", Text: "hello"},
+					"API_KEY":  {Type: "secret_text", Text: "s3cr3t-value"},
+					"CACHE":    {Type: "kv_namespace", NamespaceID: "kv-123"},
+					"BUCKET":   {Type: "r2_bucket", BucketName: "assets"},
 				},
 			}))
 
@@ -428,14 +501,14 @@ var _ = Describe("WorkerScript Controller", func() {
 
 			_, err = reconcileWorker(r)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(fake.calls).To(Equal([]string{"ListWorkers", "UploadWorker", "ListWorkers"}))
+			Expect(fake.calls).To(Equal([]string{"List", "Upload", "List"}))
 			expectReady(metav1.ConditionTrue, "Synced")
 
 			By("going on managing it once the creating mark is gone, as a Worker it uploaded")
 			Expect(getWorker().Annotations).NotTo(HaveKey(reconciler.CreatingAnnotation))
 			_, err = reconcileWorker(r)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(fake.calls).To(Equal([]string{"ListWorkers", "UploadWorker", "ListWorkers", "ListWorkers"}))
+			Expect(fake.calls).To(Equal([]string{"List", "Upload", "List", "List"}))
 			expectReady(metav1.ConditionTrue, "Synced")
 		})
 
@@ -444,11 +517,11 @@ var _ = Describe("WorkerScript Controller", func() {
 			fake := syncedFake()
 			r := reconcilerWithFakeWorkerScriptAPI(fake)
 			expectDriftCheck(func() (reconcile.Result, error) { return reconcileWorker(r) })
-			Expect(fake.calls).To(Equal([]string{"ListWorkers", "UploadWorker", "ListWorkers"}))
+			Expect(fake.calls).To(Equal([]string{"List", "Upload", "List"}))
 		})
 
 		DescribeTable("uploads again when the Worker changed outside kflare",
-			func(workers []cf.WorkerMetaData) {
+			func(workers []workerScriptObject) {
 				readyEnv(nil)
 				fake := syncedFake()
 				r := reconcilerWithFakeWorkerScriptAPI(fake)
@@ -466,10 +539,10 @@ var _ = Describe("WorkerScript Controller", func() {
 				Expect(getWorker().Status.CloudflareMetadata.ModifiedOn).To(Equal("2026-10-03T02:14:10.984591Z"))
 				Expect(corrections("WorkerScript")).To(Equal(before + 1))
 			},
-			Entry("modified (for example a binding edited in the dashboard)", []cf.WorkerMetaData{
-				{ID: scriptName, ETAG: "etag-1", ModifiedOn: uploadedAt.Add(30 * time.Second)},
+			Entry("modified (for example a binding edited in the dashboard)", []workerScriptObject{
+				{ID: scriptName, Etag: "etag-1", ModifiedOn: uploadedAt.Add(30 * time.Second)},
 			}),
-			Entry("deleted", []cf.WorkerMetaData{{ID: "some-other-worker", ModifiedOn: uploadedAt}}),
+			Entry("deleted", []workerScriptObject{{ID: "some-other-worker", ModifiedOn: uploadedAt}}),
 		)
 
 		It("uploads again when the spec changes", func() {
@@ -487,8 +560,8 @@ var _ = Describe("WorkerScript Controller", func() {
 
 			_, err = reconcileWorker(r)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(fake.calls).To(Equal([]string{"ListWorkers", "UploadWorker", "ListWorkers", "UploadWorker"}))
-			Expect(fake.uploads[1].Bindings["GREETING"]).To(Equal(cf.WorkerPlainTextBinding{Text: "changed"}))
+			Expect(fake.calls).To(Equal([]string{"List", "Upload", "List", "Upload"}))
+			Expect(fake.uploads[1].Bindings["GREETING"]).To(Equal(fakeWorkerBinding{Type: "plain_text", Text: "changed"}))
 			Expect(getWorker().Status.AppliedHash).NotTo(Equal(firstHash))
 			Expect(corrections("WorkerScript")).To(Equal(before), "a changed spec is no drift")
 		})
@@ -508,15 +581,15 @@ var _ = Describe("WorkerScript Controller", func() {
 
 			_, err = reconcileWorker(r)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(fake.calls).To(Equal([]string{"ListWorkers", "UploadWorker", "ListWorkers", "UploadWorker"}))
-			Expect(fake.uploads[1].Bindings["API_KEY"]).To(Equal(cf.WorkerSecretTextBinding{Text: "rotated-value"}))
+			Expect(fake.calls).To(Equal([]string{"List", "Upload", "List", "Upload"}))
+			Expect(fake.uploads[1].Bindings["API_KEY"]).To(Equal(fakeWorkerBinding{Type: "secret_text", Text: "rotated-value"}))
 			Expect(corrections("WorkerScript")).To(Equal(before),
 				"a new Secret value changed nothing in Cloudflare, and is no drift")
 		})
 
 		// otherWorker is a Worker with the WorkerScript's name that kflare did
 		// not upload.
-		otherWorker := []cf.WorkerMetaData{{ID: scriptName, ETAG: "etag-0", ModifiedOn: uploadedAt.Add(-time.Hour)}}
+		otherWorker := []workerScriptObject{{ID: scriptName, Etag: "etag-0", ModifiedOn: uploadedAt.Add(-time.Hour)}}
 
 		It("reports AlreadyExists for a Worker with its name without an adoption policy, and leaves it alone", func() {
 			readyEnv(nil)
@@ -525,7 +598,7 @@ var _ = Describe("WorkerScript Controller", func() {
 			result, err := reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.RequeueAfter).To(Equal(credentialsRetryInterval))
-			Expect(fake.calls).To(Equal([]string{"ListWorkers"}))
+			Expect(fake.calls).To(Equal([]string{"List"}))
 			expectReady(metav1.ConditionFalse, "AlreadyExists")
 			Expect(getWorker().Status.CloudflareMetadata.ModifiedOn).To(BeEmpty())
 		})
@@ -561,7 +634,7 @@ var _ = Describe("WorkerScript Controller", func() {
 			fake.workers = otherWorker
 			_, err := reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(fake.calls).To(Equal([]string{"ListWorkers", "UploadWorker"}))
+			Expect(fake.calls).To(Equal([]string{"List", "Upload"}))
 			Expect(getWorker().Annotations).To(HaveKeyWithValue(reconciler.AdoptedAnnotation, "true"))
 			Expect(getWorker().Status.CloudflareMetadata.ModifiedOn).To(Equal(uploadedAtStr))
 			expectReady(metav1.ConditionTrue, "Synced")
@@ -572,7 +645,7 @@ var _ = Describe("WorkerScript Controller", func() {
 			fake := syncedFake()
 			_, err := reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(fake.calls).To(Equal([]string{"ListWorkers"}))
+			Expect(fake.calls).To(Equal([]string{"List"}))
 			expectReady(metav1.ConditionFalse, "NotFound")
 		})
 
@@ -589,7 +662,7 @@ var _ = Describe("WorkerScript Controller", func() {
 			fake.workers = otherWorker
 			_, err = reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(fake.calls).To(Equal([]string{"ListWorkers", "UploadWorker"}))
+			Expect(fake.calls).To(Equal([]string{"List", "Upload"}))
 			expectReady(metav1.ConditionTrue, "Synced")
 			Expect(getWorker().Annotations).NotTo(HaveKey(reconciler.AdoptedAnnotation))
 
@@ -743,7 +816,7 @@ var _ = Describe("WorkerScript Controller", func() {
 			setClaim(scriptName)
 			startDeletion()
 
-			fake := &fakeWorkerScriptAPI{workers: []cf.WorkerMetaData{{ID: scriptName}}}
+			fake := &fakeWorkerScriptAPI{workers: []workerScriptObject{{ID: scriptName}}}
 			_, err := reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(fake.deletes).To(Equal([]string{scriptName}))
@@ -758,7 +831,7 @@ var _ = Describe("WorkerScript Controller", func() {
 			setClaim("another-worker")
 			startDeletion()
 
-			fake := &fakeWorkerScriptAPI{workers: []cf.WorkerMetaData{{ID: scriptName}, {ID: "another-worker"}}}
+			fake := &fakeWorkerScriptAPI{workers: []workerScriptObject{{ID: scriptName}, {ID: "another-worker"}}}
 			_, err := reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(fake.deletes).To(BeEmpty())

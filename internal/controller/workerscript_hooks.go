@@ -7,14 +7,19 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"mime/multipart"
+	"net/textproto"
 	"slices"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
+	"github.com/cloudflare/cloudflare-go/v7/option"
+	"github.com/cloudflare/cloudflare-go/v7/packages/pagination"
+	"github.com/cloudflare/cloudflare-go/v7/workers"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -39,32 +44,118 @@ const (
 	workerFormatValue = "format"
 )
 
-// workerBindingValue is the key of the value a binding of this name gives.
-func workerBindingValue(name string) string { return "binding/" + name }
+// workerBindingValue is the key of the value a binding of this name gives, and
+// workerBindingJurisdiction that of an R2 bucket's jurisdiction, when it is not
+// the default one.
+func workerBindingValue(name string) string        { return "binding/" + name }
+func workerBindingJurisdiction(name string) string { return "binding/" + name + "/jurisdiction" }
 
 // workerScriptObject is a Worker, as Cloudflare lists it. An upload also
 // carries what status records of it: hash, with uploaded set. workerScriptListed
 // is the same: a Worker is listed, and read, through the account's list.
 type workerScriptObject struct {
-	cf.WorkerMetaData
-	uploaded bool
-	hash     string
+	ID         string
+	Etag       string
+	ModifiedOn time.Time
+	uploaded   bool
+	hash       string
 }
 
 type workerScriptListed = workerScriptObject
 
-// WorkerScriptAPI is the subset of the Cloudflare API used by a WorkerScript.
-// In production, *cfpkg.Client satisfies this interface because it embeds
-// *cf.API.
+// WorkerScriptAPI is the part of cloudflare-go v7's workers.ScriptService a
+// WorkerScript calls, and a Worker's upload; tests inject a fake.
 type WorkerScriptAPI interface {
-	UploadWorker(ctx context.Context, rc *cf.ResourceContainer, params cf.CreateWorkerParams) (cf.WorkerScriptResponse, error)
-	ListWorkers(ctx context.Context, rc *cf.ResourceContainer, params cf.ListWorkersParams) (cf.WorkerListResponse, *cf.ResultInfo, error)
-	DeleteWorker(ctx context.Context, rc *cf.ResourceContainer, params cf.DeleteWorkerParams) error
+	Upload(ctx context.Context, accountID, scriptName string,
+		upload workerScriptUpload) (*workers.ScriptUpdateResponse, error)
+	List(ctx context.Context, params workers.ScriptListParams,
+		opts ...option.RequestOption) (*pagination.SinglePage[workers.ScriptListResponse], error)
+	Delete(ctx context.Context, scriptName string, params workers.ScriptDeleteParams,
+		opts ...option.RequestOption) (*workers.ScriptDeleteResponse, error)
 }
 
-// defaultWorkerScriptAPI returns the production WorkerScriptAPI, a *cfpkg.Client.
+// The names of a Worker's script part: an ES module's, which the metadata's
+// main_module names, or a service worker's, its body_part. cloudflare-go
+// v0.119 sent these.
+const (
+	workerModulePart = "worker.mjs"
+	workerScriptPart = "script"
+)
+
+// workerScriptUpload is a Worker's upload: its metadata, as v7 types it, and
+// its script.
+type workerScriptUpload struct {
+	metadata workers.ScriptUpdateParamsMetadata
+	script   string
+	module   bool
+}
+
+// workerScriptService is cloudflare-go v7's script service with a Worker's
+// upload. v7.16.0's Update sends the metadata as form fields
+// (metadata.bindings.0.name, ...) where Cloudflare reads one part of JSON, so
+// Upload sends the body v0.119 sent, through Update.
+type workerScriptService struct {
+	*workers.ScriptService
+}
+
+func (s *workerScriptService) Upload(ctx context.Context, accountID, scriptName string,
+	upload workerScriptUpload) (*workers.ScriptUpdateResponse, error) {
+	body, contentType, err := upload.multipart()
+	if err != nil {
+		return nil, err
+	}
+	var params workers.ScriptUpdateParams
+	params.AccountID.Value, params.AccountID.Present = accountID, true
+	return s.Update(ctx, scriptName, params, option.WithRequestBody(contentType, body))
+}
+
+// multipart encodes the upload: the metadata as JSON, then the script, under
+// the name the metadata gives it.
+func (u workerScriptUpload) multipart() (body []byte, contentType string, err error) {
+	metadata, err := u.metadata.MarshalJSON()
+	if err != nil {
+		return nil, "", err
+	}
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	header := textproto.MIMEHeader{}
+	header.Set("Content-Disposition", `form-data; name="metadata"`)
+	header.Set("Content-Type", "application/json")
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err := part.Write(metadata); err != nil {
+		return nil, "", err
+	}
+	header = textproto.MIMEHeader{}
+	if u.module {
+		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q; filename=%[1]q`, workerModulePart))
+		header.Set("Content-Type", "application/javascript+module")
+	} else {
+		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q`, workerScriptPart))
+		header.Set("Content-Type", "application/javascript")
+	}
+	if part, err = writer.CreatePart(header); err != nil {
+		return nil, "", err
+	}
+	if _, err := part.Write([]byte(u.script)); err != nil {
+		return nil, "", err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), writer.FormDataContentType(), nil
+}
+
+// defaultWorkerScriptAPI is the production factory: cloudflare-go v7's
+// workers.ScriptService, built from cfpkg.New's options for the token.
 func defaultWorkerScriptAPI(token string) (WorkerScriptAPI, error) {
-	return cfpkg.New(token)
+	client, err := cfpkg.New(token)
+	if err != nil {
+		return nil, err
+	}
+	return &workerScriptService{ScriptService: workers.NewScriptService(client.V7Options()...)}, nil
 }
 
 // workerScriptKind describes WorkerScripts to the shared CRUD reconciler. An
@@ -100,7 +191,7 @@ var workerScriptKind = crudResourceKind[*cloudflarev1alpha1.WorkerScript, Worker
 			return
 		}
 		obj.Status.CloudflareMetadata.ScriptName = current.ID
-		obj.Status.CloudflareMetadata.Etag = current.ETAG
+		obj.Status.CloudflareMetadata.Etag = current.Etag
 		obj.Status.CloudflareMetadata.ModifiedOn = formatModifiedOn(current.ModifiedOn)
 		obj.Status.AppliedHash = current.hash
 	},
@@ -124,7 +215,10 @@ var workerScriptKind = crudResourceKind[*cloudflarev1alpha1.WorkerScript, Worker
 		return uploadWorker(ctx, api, accountID, obj, refs)
 	},
 	delete: func(ctx context.Context, api WorkerScriptAPI, obj *cloudflarev1alpha1.WorkerScript, accountID, _ string) error {
-		return api.DeleteWorker(ctx, cf.AccountIdentifier(accountID), cf.DeleteWorkerParams{ScriptName: obj.Spec.Name})
+		var params workers.ScriptDeleteParams
+		params.AccountID.Value, params.AccountID.Present = accountID, true
+		_, err := api.Delete(ctx, obj.Spec.Name, params)
+		return err
 	},
 
 	hooks: crudHooks[*cloudflarev1alpha1.WorkerScript, WorkerScriptAPI, workerScriptObject]{
@@ -156,13 +250,16 @@ var workerScriptKind = crudResourceKind[*cloudflarev1alpha1.WorkerScript, Worker
 // listedWorker returns the account's Worker named name, or nil when it has
 // none: Cloudflare's read of a script returns only its code.
 func listedWorker(ctx context.Context, api WorkerScriptAPI, accountID, name string) (*workerScriptObject, error) {
-	workers, _, err := api.ListWorkers(ctx, cf.AccountIdentifier(accountID), cf.ListWorkersParams{})
+	var params workers.ScriptListParams
+	params.AccountID.Value, params.AccountID.Present = accountID, true
+	listed, err := api.List(ctx, params)
 	if err != nil {
 		return nil, err
 	}
-	for _, worker := range workers.WorkerList {
+	for _, worker := range listed.Result {
 		if worker.ID == name {
-			return &workerScriptObject{WorkerMetaData: worker}, nil
+			// Status records the etag of kflare's own uploads only.
+			return &workerScriptObject{ID: worker.ID, ModifiedOn: worker.ModifiedOn}, nil
 		}
 	}
 	return nil, nil
@@ -171,12 +268,12 @@ func listedWorker(ctx context.Context, api WorkerScriptAPI, accountID, name stri
 // uploadWorker uploads the Worker refs describes.
 func uploadWorker(ctx context.Context, api WorkerScriptAPI, accountID string, ws *cloudflarev1alpha1.WorkerScript,
 	refs map[string]string) (*workerScriptObject, error) {
-	resp, err := api.UploadWorker(ctx, cf.AccountIdentifier(accountID), workerUpload(ws, refs))
+	resp, err := api.Upload(ctx, accountID, ws.Spec.Name, workerUpload(ws, refs))
 	if err != nil {
 		return nil, err
 	}
 	return &workerScriptObject{uploaded: true, hash: refs[workerHashValue],
-		WorkerMetaData: cf.WorkerMetaData{ID: ws.Spec.Name, ETAG: resp.ETAG, ModifiedOn: resp.ModifiedOn}}, nil
+		ID: ws.Spec.Name, Etag: resp.Etag, ModifiedOn: resp.ModifiedOn}, nil
 }
 
 // formatModifiedOn renders a modification time at full precision, so a
@@ -226,11 +323,18 @@ func resolveWorkerUpload(ctx context.Context, c client.Client, ws *cloudflarev1a
 		case b.KVNamespaceID != nil:
 			kind, value, hashed = "kvNamespace", *b.KVNamespaceID, *b.KVNamespaceID
 		case b.R2BucketRef != nil:
-			bucketName, srcErr := bindingR2Bucket(ctx, c, ws, b)
+			bucketName, jurisdiction, srcErr := bindingR2Bucket(ctx, c, ws, b)
 			if srcErr != nil {
 				return srcErr
 			}
 			kind, value, hashed = "r2Bucket", bucketName, bucketName
+			if jurisdiction != "" {
+				// Only then, so that a binding in the default jurisdiction
+				// keeps the hash earlier releases stored, and is not uploaded
+				// again.
+				refs[workerBindingJurisdiction(b.Name)] = jurisdiction
+				hashed += " jurisdiction=" + jurisdiction
+			}
 		case b.R2BucketName != nil:
 			kind, value, hashed = "r2Bucket", *b.R2BucketName, *b.R2BucketName
 		case b.SecretKeyRef != nil:
@@ -247,29 +351,62 @@ func resolveWorkerUpload(ctx context.Context, c client.Client, ws *cloudflarev1a
 	return nil
 }
 
-// workerUpload builds the upload request from what resolveWorkerUpload gave.
-func workerUpload(ws *cloudflarev1alpha1.WorkerScript, refs map[string]string) cf.CreateWorkerParams {
-	bindings := make(map[string]cf.WorkerBinding, len(ws.Spec.Bindings))
+// workerUpload builds the upload from what resolveWorkerUpload gave.
+func workerUpload(ws *cloudflarev1alpha1.WorkerScript, refs map[string]string) workerScriptUpload {
+	bindings := make([]workers.ScriptUpdateParamsMetadataBindingUnion, 0, len(ws.Spec.Bindings))
 	for _, b := range ws.Spec.Bindings {
-		value := refs[workerBindingValue(b.Name)]
-		switch {
-		case b.PlainText != nil:
-			bindings[b.Name] = cf.WorkerPlainTextBinding{Text: value}
-		case b.KVNamespaceRef != nil, b.KVNamespaceID != nil:
-			bindings[b.Name] = cf.WorkerKvNamespaceBinding{NamespaceID: value}
-		case b.R2BucketRef != nil, b.R2BucketName != nil:
-			bindings[b.Name] = cf.WorkerR2BucketBinding{BucketName: value}
-		case b.SecretKeyRef != nil:
-			bindings[b.Name] = cf.WorkerSecretTextBinding{Text: value}
-		}
+		bindings = append(bindings, workerBinding(b, refs))
 	}
-	return cf.CreateWorkerParams{
-		ScriptName:         ws.Spec.Name,
-		Script:             refs[workerScriptValue],
-		Module:             refs[workerFormatValue] == cloudflarev1alpha1.WorkerFormatModule,
-		CompatibilityDate:  ws.Spec.CompatibilityDate,
-		CompatibilityFlags: ws.Spec.CompatibilityFlags,
-		Bindings:           bindings,
+	var metadata workers.ScriptUpdateParamsMetadata
+	metadata.Bindings.Value, metadata.Bindings.Present = bindings, true
+	if ws.Spec.CompatibilityDate != "" {
+		metadata.CompatibilityDate.Value, metadata.CompatibilityDate.Present = ws.Spec.CompatibilityDate, true
+	}
+	if len(ws.Spec.CompatibilityFlags) > 0 {
+		metadata.CompatibilityFlags.Value, metadata.CompatibilityFlags.Present = ws.Spec.CompatibilityFlags, true
+	}
+	module := refs[workerFormatValue] == cloudflarev1alpha1.WorkerFormatModule
+	if module {
+		metadata.MainModule.Value, metadata.MainModule.Present = workerModulePart, true
+	} else {
+		metadata.BodyPart.Value, metadata.BodyPart.Present = workerScriptPart, true
+	}
+	return workerScriptUpload{metadata: metadata, script: refs[workerScriptValue], module: module}
+}
+
+// workerBinding is b, a binding of a kind its fields tell, in the upload.
+func workerBinding(b cloudflarev1alpha1.WorkerBinding,
+	refs map[string]string) workers.ScriptUpdateParamsMetadataBindingUnion {
+	value := refs[workerBindingValue(b.Name)]
+	switch {
+	case b.KVNamespaceRef != nil, b.KVNamespaceID != nil:
+		var kv workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindKVNamespace
+		kv.Name.Value, kv.Name.Present = b.Name, true
+		kv.Type.Value, kv.Type.Present = workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindKVNamespaceTypeKVNamespace, true
+		kv.NamespaceID.Value, kv.NamespaceID.Present = value, true
+		return kv
+	case b.R2BucketRef != nil, b.R2BucketName != nil:
+		var r2 workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindR2Bucket
+		r2.Name.Value, r2.Name.Present = b.Name, true
+		r2.Type.Value, r2.Type.Present = workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindR2BucketTypeR2Bucket, true
+		r2.BucketName.Value, r2.BucketName.Present = value, true
+		if jurisdiction := refs[workerBindingJurisdiction(b.Name)]; jurisdiction != "" {
+			r2.Jurisdiction.Value = workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindR2BucketJurisdiction(jurisdiction)
+			r2.Jurisdiction.Present = true
+		}
+		return r2
+	case b.SecretKeyRef != nil:
+		var secret workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindSecretText
+		secret.Name.Value, secret.Name.Present = b.Name, true
+		secret.Type.Value, secret.Type.Present = workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindSecretTextTypeSecretText, true
+		secret.Text.Value, secret.Text.Present = value, true
+		return secret
+	default: // plainText, as the CRD lets a binding set exactly one source.
+		var text workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindPlainText
+		text.Name.Value, text.Name.Present = b.Name, true
+		text.Type.Value, text.Type.Present = workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindPlainTextTypePlainText, true
+		text.Text.Value, text.Text.Present = value, true
+		return text
 	}
 }
 
@@ -345,39 +482,35 @@ func boundKVNamespaces(ws *cloudflarev1alpha1.WorkerScript) []string {
 const r2DefaultJurisdiction = "default"
 
 // bindingR2Bucket returns the bucket name of the R2Bucket an r2BucketRef
-// binding names. It must be ready (Cloudflare refuses an upload bound to a
-// missing bucket), use the Worker's account, and be in the default
-// jurisdiction, as v0.119's binding names none. The binding goes by name, so
-// a recreated bucket needs no re-upload (verified live).
+// binding names, and its jurisdiction when it is not the default one. It must
+// be ready (Cloudflare refuses an upload bound to a missing bucket) and use the
+// Worker's account. The binding goes by name, so a recreated bucket needs no
+// re-upload (verified live).
 func bindingR2Bucket(ctx context.Context, c client.Client, ws *cloudflarev1alpha1.WorkerScript,
-	b cloudflarev1alpha1.WorkerBinding) (string, *conditionError) {
+	b cloudflarev1alpha1.WorkerBinding) (name, jurisdiction string, condErr *conditionError) {
 	ref := b.R2BucketRef
 	bucket := &cloudflarev1alpha1.R2Bucket{}
 	if condErr := getReference(ctx, c, types.NamespacedName{Name: ref.Name, Namespace: ws.Namespace}, bucket,
 		fmt.Sprintf("R2Bucket %q for binding %q", ref.Name, b.Name), "R2BucketNotFound"); condErr != nil {
-		return "", condErr
+		return "", "", condErr
 	}
 	if bucket.Spec.AccountRef.Name != ws.Spec.AccountRef.Name {
-		return "", &conditionError{
+		return "", "", &conditionError{
 			Reason: reasonAccountMismatch,
 			Message: fmt.Sprintf("R2Bucket %q for binding %q uses CloudflareAccount %q but this Worker uses %q",
 				bucket.Name, b.Name, bucket.Spec.AccountRef.Name, ws.Spec.AccountRef.Name),
 		}
 	}
-	if j := bucket.Spec.Jurisdiction; j != "" && j != r2DefaultJurisdiction {
-		return "", &conditionError{
-			Reason: "R2BucketJurisdictionUnsupported",
-			Message: fmt.Sprintf("R2Bucket %q for binding %q is in the %s jurisdiction, and kflare binds only "+
-				"buckets in the default one yet", bucket.Name, b.Name, j),
-		}
-	}
 	if !isReady(bucket) {
-		return "", &conditionError{
+		return "", "", &conditionError{
 			Reason:  "R2BucketNotReady",
 			Message: fmt.Sprintf("R2Bucket %q for binding %q is not ready", bucket.Name, b.Name),
 		}
 	}
-	return bucket.Spec.Name, nil
+	if j := bucket.Spec.Jurisdiction; j != r2DefaultJurisdiction {
+		jurisdiction = j
+	}
+	return bucket.Spec.Name, jurisdiction, nil
 }
 
 // boundR2Buckets returns the names of the R2Buckets ws binds through
