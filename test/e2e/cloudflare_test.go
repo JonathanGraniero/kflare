@@ -999,7 +999,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Expect(recordAfter.ModifiedOn).To(Equal(recordBefore.ModifiedOn), "Cloudflare kept the record unchanged")
 		cfTunnel, err := cfAPI.tunnel(ctx, tunnelID)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(cfTunnel.DeletedAt).To(BeNil(), "the tunnel is still there")
+		Expect(cfTunnel.DeletedAt).To(BeZero(), "the tunnel is still there")
 		Expect(apierrors.IsNotFound(k8s.Get(ctx, client.ObjectKey{Namespace: e2eNamespace, Name: "tunnel-observed-token"},
 			&corev1.Secret{}))).To(BeTrue(), "an observed Tunnel writes no token Secret")
 		Expect(k8s.Get(ctx, tunnelRecordKey, managedRecord)).To(Succeed())
