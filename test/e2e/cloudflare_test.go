@@ -56,6 +56,8 @@ import (
 const (
 	// e2eNamespace holds the namespaced resources the Cloudflare specs create.
 	e2eNamespace = "kflare-e2e"
+	// workerSecretName is the Secret the WorkerScript binds a value of.
+	workerSecretName = "worker-secret"
 
 	// customRulesPhase, rateLimitPhase and managedPhase are the Rulesets
 	// phases of WAF custom rules, rate limiting rules and managed ruleset
@@ -632,9 +634,15 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 	})
 
 	// R2 is off: put back "and R2Bucket" and the ASSETS lines below once R2 is paid for again.
-	It("uploads a WorkerScript bound to the KVNamespace", func() {
+	It("uploads a WorkerScript bound to the KVNamespace and a Secret", func() {
 		script := `export default { async fetch(request, env) { return new Response(env.GREETING); } };`
 		greeting := "hello from kflare e2e"
+		// A value of the run's own: Cloudflare never returns a secret's text,
+		// so the spec checks the binding Cloudflare stored, not the value.
+		Expect(k8s.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: workerSecretName, Namespace: e2eNamespace},
+			StringData: map[string]string{"api-key": "kflare-e2e-" + run},
+		})).To(Succeed())
 		worker := &cloudflarev1alpha1.WorkerScript{
 			ObjectMeta: metav1.ObjectMeta{Name: workerKey.Name, Namespace: e2eNamespace},
 			Spec: cloudflarev1alpha1.WorkerScriptSpec{
@@ -646,6 +654,8 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 					Bindings: []cloudflarev1alpha1.WorkerBinding{
 						{Name: "GREETING", PlainText: &greeting},
 						{Name: "CACHE", KVNamespaceRef: &corev1.LocalObjectReference{Name: kvKey.Name}},
+						{Name: "API_KEY", SecretKeyRef: &cloudflarev1alpha1.WorkerKeyReference{
+							Name: workerSecretName, Key: "api-key"}},
 						// {Name: "ASSETS", R2BucketRef: &corev1.LocalObjectReference{Name: bucketKey.Name}},
 					},
 				},
@@ -675,6 +685,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(stored.Result.Bindings).To(ContainElements(
 			binding{Name: "CACHE", Type: "kv_namespace", NamespaceID: kvNamespaceID},
+			binding{Name: "API_KEY", Type: "secret_text"},
 			// binding{Name: "ASSETS", Type: "r2_bucket", BucketName: resourceName()},
 		))
 	})
@@ -2008,6 +2019,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			&cloudflarev1alpha1.Zone{ObjectMeta: objectMeta(zoneKey)},
 			&cloudflarev1alpha1.CloudflareAccount{ObjectMeta: objectMeta(accountKey)},
 			&corev1.Secret{ObjectMeta: objectMeta(client.ObjectKey{Namespace: e2eNamespace, Name: "cloudflare-token"})},
+			&corev1.Secret{ObjectMeta: objectMeta(client.ObjectKey{Namespace: e2eNamespace, Name: workerSecretName})},
 		}
 		for _, obj := range everything {
 			Expect(client.IgnoreNotFound(k8s.Delete(ctx, obj))).To(Succeed())
