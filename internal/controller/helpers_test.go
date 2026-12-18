@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	cf "github.com/cloudflare/cloudflare-go"
 	"github.com/cloudflare/cloudflare-go/v7/kv"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -76,18 +75,10 @@ func meeting(n int, call string, wait time.Duration) (arrive func(string), met f
 	return arrive, met
 }
 
-// cloudflareError builds the error cloudflare-go returns for an API failure
-// with an HTTP status (404, or another 4xx) and a Cloudflare error code.
+// cloudflareError builds the error cloudflare-go v7 returns for an API
+// failure with an HTTP status and a Cloudflare error code.
 func cloudflareError(status, code int) error {
-	e := &cf.Error{StatusCode: status, ErrorCodes: []int{code}}
-	if status == 404 {
-		e.Type = cf.ErrorTypeNotFound
-		v := cf.NewNotFoundError(e)
-		return &v
-	}
-	e.Type = cf.ErrorTypeRequest
-	v := cf.NewRequestError(e)
-	return &v
+	return v7APIError(http.MethodGet, "accounts/account-id", status, code, "rejected")
 }
 
 // v7APIError builds the error cloudflare-go v7 returns when Cloudflare answers

@@ -463,8 +463,8 @@ func quotaItems(values []string) map[string]map[string]int64 {
 }
 
 // rateLimitedTransport makes each request wait for its token's budget, and
-// tells the budget what Cloudflare answered. Both SDKs send through it, so it
-// finds the token in the request itself.
+// tells the budget what Cloudflare answered. It finds the token in the
+// request itself, so every Client can share it.
 type rateLimitedTransport struct {
 	next   http.RoundTripper
 	limits *rateLimiter
@@ -472,8 +472,7 @@ type rateLimitedTransport struct {
 
 // RoundTrip passes a 429 on marked x-should-retry: false, which keeps v7 from
 // retrying it: v7 would sleep for all of Retry-After, up to the five minutes
-// of a block, inside a reconcile. v0 ignores the mark and retries after a few
-// seconds, and the budget's hold fails those retries unsent.
+// of a block, inside a reconcile.
 func (t *rateLimitedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	token, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 	if !ok {

@@ -19,7 +19,6 @@ import (
 	"strings"
 	"testing"
 
-	cf "github.com/cloudflare/cloudflare-go"
 	"github.com/cloudflare/cloudflare-go/v7/kv"
 	"github.com/cloudflare/cloudflare-go/v7/option"
 
@@ -91,44 +90,6 @@ func v7ConnectionError(t *testing.T) error {
 	return err
 }
 
-// ptrAuthN returns a *cf.AuthenticationError as an error, matching what the
-// cloudflare-go HTTP layer returns for HTTP 403 responses.
-func ptrAuthN(e *cf.Error) error {
-	v := cf.NewAuthenticationError(e)
-	return &v
-}
-
-// ptrAuthZ returns a *cf.AuthorizationError as an error, matching what the
-// cloudflare-go HTTP layer returns for HTTP 401 responses.
-func ptrAuthZ(e *cf.Error) error {
-	v := cf.NewAuthorizationError(e)
-	return &v
-}
-
-// ptrNotFound returns a *cf.NotFoundError as an error.
-func ptrNotFound(e *cf.Error) error {
-	v := cf.NewNotFoundError(e)
-	return &v
-}
-
-// ptrRequest returns a *cf.RequestError as an error.
-func ptrRequest(e *cf.Error) error {
-	v := cf.NewRequestError(e)
-	return &v
-}
-
-// ptrRateLimit returns a *cf.RatelimitError as an error.
-func ptrRateLimit(e *cf.Error) error {
-	v := cf.NewRatelimitError(e)
-	return &v
-}
-
-// ptrService returns a *cf.ServiceError as an error.
-func ptrService(e *cf.Error) error {
-	v := cf.NewServiceError(e)
-	return &v
-}
-
 func TestIsTerminalError(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -141,53 +102,9 @@ func TestIsTerminalError(t *testing.T) {
 			terminal: false,
 		},
 		{
-			// cloudflare-go returns *AuthenticationError for HTTP 403 Forbidden
-			// (insufficient token permissions).
-			name:     "AuthenticationError (403) is terminal",
-			err:      ptrAuthN(&cf.Error{StatusCode: 403, Type: cf.ErrorTypeAuthentication}),
-			terminal: true,
-		},
-		{
-			// cloudflare-go returns *AuthorizationError for HTTP 401 Unauthorized
-			// (bad or revoked token).
-			name:     "AuthorizationError (401) is terminal",
-			err:      ptrAuthZ(&cf.Error{StatusCode: 401, Type: cf.ErrorTypeAuthorization}),
-			terminal: true,
-		},
-		{
-			name:     "NotFoundError (404) is terminal",
-			err:      ptrNotFound(&cf.Error{StatusCode: 404, Type: cf.ErrorTypeNotFound}),
-			terminal: true,
-		},
-		{
-			name:     "RequestError (400) is terminal",
-			err:      ptrRequest(&cf.Error{StatusCode: 400, Type: cf.ErrorTypeRequest}),
-			terminal: true,
-		},
-		{
-			name:     "RatelimitError (429) is NOT terminal (retryable)",
-			err:      ptrRateLimit(&cf.Error{StatusCode: 429, Type: cf.ErrorTypeRateLimit}),
-			terminal: false,
-		},
-		{
-			name:     "ServiceError (500) is NOT terminal (retryable)",
-			err:      ptrService(&cf.Error{StatusCode: 500, Type: cf.ErrorTypeService}),
-			terminal: false,
-		},
-		{
 			name:     "plain Go error is NOT terminal (retryable)",
 			err:      errors.New("connection refused"),
 			terminal: false,
-		},
-		{
-			name:     "wrapped AuthenticationError is terminal",
-			err:      errors.Join(errors.New("outer"), ptrAuthN(&cf.Error{StatusCode: 403, Type: cf.ErrorTypeAuthentication})),
-			terminal: true,
-		},
-		{
-			name:     "wrapped RequestError is terminal",
-			err:      errors.Join(errors.New("outer"), ptrRequest(&cf.Error{StatusCode: 422, Type: cf.ErrorTypeRequest})),
-			terminal: true,
 		},
 		// cloudflare-go v7 returns a *cloudflare.Error for every error status.
 		{name: "v7 401 is terminal", err: v7Error(t, 401, 10000), terminal: true},
@@ -218,9 +135,6 @@ func TestIsNotFound(t *testing.T) {
 		found bool
 	}{
 		{"nil", nil, false},
-		{"NotFoundError", ptrNotFound(&cf.Error{StatusCode: 404, Type: cf.ErrorTypeNotFound}), true},
-		{"AuthenticationError", ptrAuthN(&cf.Error{StatusCode: 403, Type: cf.ErrorTypeAuthentication}), false},
-		{"RequestError", ptrRequest(&cf.Error{StatusCode: 400, Type: cf.ErrorTypeRequest}), false},
 		{"plain error", errors.New("not found"), false},
 		{"v7 404", v7Error(t, 404, 10013), true},
 		{"wrapped v7 404", fmt.Errorf("outer: %w", v7Error(t, 404, 10013)), true},
@@ -245,9 +159,6 @@ func TestIsRateLimit(t *testing.T) {
 		rateLimit bool
 	}{
 		{"nil", nil, false},
-		{"RatelimitError", ptrRateLimit(&cf.Error{StatusCode: 429, Type: cf.ErrorTypeRateLimit}), true},
-		{"AuthenticationError", ptrAuthN(&cf.Error{StatusCode: 403, Type: cf.ErrorTypeAuthentication}), false},
-		{"ServiceError", ptrService(&cf.Error{StatusCode: 500, Type: cf.ErrorTypeService}), false},
 		{"plain error", errors.New("too many requests"), false},
 		{"v7 429", v7Error(t, 429), true},
 		{"v7 403", v7Error(t, 403, 10000), false},
@@ -265,22 +176,15 @@ func TestIsRateLimit(t *testing.T) {
 }
 
 func TestHasErrorCode(t *testing.T) {
-	// The shape cloudflare-go returns for deleting an R2 bucket that still
-	// holds objects (verified live): HTTP 409 with code 10008.
-	notEmpty := &cf.Error{StatusCode: 409, Type: cf.ErrorTypeRequest, ErrorCodes: []int{10008}}
-
 	tests := []struct {
 		name string
 		err  error
 		has  bool
 	}{
 		{"nil", nil, false},
-		{"RequestError with the code", ptrRequest(notEmpty), true},
-		{"wrapped RequestError with the code", errors.Join(errors.New("outer"), ptrRequest(notEmpty)), true},
-		{"RequestError with another code", ptrRequest(&cf.Error{StatusCode: 400, ErrorCodes: []int{10005}}), false},
-		{"RequestError without codes", ptrRequest(&cf.Error{StatusCode: 400}), false},
-		{"NotFoundError with the code", ptrNotFound(&cf.Error{StatusCode: 404, ErrorCodes: []int{10008}}), false},
 		{"plain error", errors.New("code 10008"), false},
+		// Deleting an R2 bucket that still holds objects (verified live): HTTP 409
+		// with code 10008.
 		{"v7 409 with the code", v7Error(t, 409, 10008), true},
 		{"wrapped v7 409 with the code", errors.Join(errors.New("outer"), v7Error(t, 409, 10008)), true},
 		{"v7 400 with the code among others", v7Error(t, 400, 10005, 10008), true},
@@ -320,8 +224,6 @@ func TestErrorMessage(t *testing.T) {
 		{"v7 error whose message is padded", v7ErrorBody(t, 404,
 			`{"result":null,"success":false,"errors":[{"code":0,"message":" not found\n"}],"messages":[]}`), "not found"},
 		{"wrapped v7 error", fmt.Errorf("outer: %w", v7Error(t, 404, 10013)), "rejected (10013)"},
-		{"v0 error", ptrRequest(&cf.Error{StatusCode: 400, ErrorCodes: []int{10014},
-			Errors: []cf.ResponseInfo{{Code: 10014, Message: "title already exists"}}}), "title already exists (10014)"},
 		{"plain error", errors.New("connection refused"), "connection refused"},
 	}
 
@@ -332,24 +234,6 @@ func TestErrorMessage(t *testing.T) {
 			}
 		})
 	}
-}
-
-// v0Answer returns the error cloudflare-go v0 returns when Cloudflare answers
-// with status, without retries.
-func v0Answer(t *testing.T, status int, header http.Header) error {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		maps.Copy(w.Header(), header)
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"result":null,"success":false,"errors":[{"code":10000,"message":"no"}],"messages":[]}`)
-	}))
-	defer server.Close()
-	api, err := cf.NewWithAPIToken("token", cf.BaseURL(server.URL), cf.UsingRetryPolicy(0, 0, 0))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	_, _, err = api.Account(context.Background(), "account-id")
-	return err
 }
 
 // v7Answered is v7ErrorBody with the response's headers.
@@ -369,26 +253,8 @@ func TestRayID(t *testing.T) {
 	const ray = "8f2b7c9d1a2e3f40-YYZ"
 	withRay := http.Header{"Cf-Ray": {ray}}
 
-	// Every status the SDKs tell apart.
 	for _, status := range []int{400, 401, 403, 404, 409, 429, 500, 503} {
-		t.Run(fmt.Sprintf("v0's %d", status), func(t *testing.T) {
-			err := v0Answer(t, status, withRay)
-			want := ray
-			if status == http.StatusTooManyRequests || status >= http.StatusInternalServerError {
-				// v0 reports these with a plain error once its retries run out.
-				want = ""
-			}
-			if got := cfpkg.RayID(err); got != want {
-				t.Errorf("RayID(%v) = %q, want %q", err, got, want)
-			}
-			if got := cfpkg.RayID(fmt.Errorf("reading the account: %w", err)); got != want {
-				t.Errorf("wrapped: RayID = %q, want %q", got, want)
-			}
-			if got := cfpkg.RayID(v0Answer(t, status, nil)); got != "" {
-				t.Errorf("no header: RayID = %q, want none", got)
-			}
-		})
-		t.Run(fmt.Sprintf("v7's %d", status), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
 			err := v7Answered(t, status, withRay)
 			if got := cfpkg.RayID(err); got != ray {
 				t.Errorf("RayID(%v) = %q, want %q", err, got, ray)
@@ -401,17 +267,6 @@ func TestRayID(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("a v0 error that keeps the ID, whatever its type", func(t *testing.T) {
-		for _, err := range []error{
-			ptrAuthN(&cf.Error{RayID: ray}), ptrAuthZ(&cf.Error{RayID: ray}), ptrNotFound(&cf.Error{RayID: ray}),
-			ptrRequest(&cf.Error{RayID: ray}), ptrRateLimit(&cf.Error{RayID: ray}), ptrService(&cf.Error{RayID: ray}),
-		} {
-			if got := cfpkg.RayID(err); got != ray {
-				t.Errorf("RayID(%T) = %q, want %q", err, got, ray)
-			}
-		}
-	})
 
 	for name, err := range map[string]error{
 		"no error":         nil,

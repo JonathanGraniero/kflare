@@ -50,7 +50,7 @@ func init() {
 type controllerKey struct{}
 
 // WithController returns ctx for a reconcile of the controller name, whose
-// requests the API metrics count under that name. Both SDKs send a call's
+// requests the API metrics count under that name. The SDK sends a call's
 // context along with its requests, so no caller has to pass anything else.
 func WithController(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, controllerKey{}, name)
@@ -67,7 +67,7 @@ func controllerOf(ctx context.Context) string {
 // instrumentedTransport measures each request it sends. No label holds a
 // path, so an ID in a URL cannot add to the number of series. A response with
 // an error status is logged with its cf-ray ID, here because this is the one
-// place that sees every attempt, for both SDKs, and those of a deletion, whose
+// place that sees every attempt, those of a deletion included, whose
 // errors reach no condition.
 type instrumentedTransport struct {
 	next http.RoundTripper

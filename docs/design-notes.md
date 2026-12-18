@@ -141,12 +141,11 @@ Shared infrastructure that all Phase 2 controllers will use.
 - [x] Bug fix: `pkg/cloudflare/errors.go` — `errors.As` targets must use pointer types
 
 **Zone-specific design notes:**
-- `ZoneAPI` interface: `CreateZone/ZoneDetails/ListZones/DeleteZone/EditZone` (all on `*cf.API`). Since #134's
-  Zone row (December 2026) it is cloudflare-go v7's `zones.ZoneService` with `SetPlan` (`zoneService`): v7's params
-  have no `jump_start`, sent with `option.WithJSONSet`, and its `Zone` no `plan_pending`: both plans are read from
-  the zone's raw JSON (`zonePlansOf`), as v7 marks `Zone.Plan` deprecated. The subscription calls send the `CF_*` rate plan IDs v0 sent, not v7's enum (`pro`, ...), as
-  a plan change cannot be tried live. An httptest spec checks each call's method, path and body
-- `*cfpkg.Client` satisfies `ZoneAPI` because it embeds `*cf.API` (until #134's Zone row)
+- `ZoneAPI` interface: cloudflare-go v7's `zones.ZoneService` with `SetPlan` (`zoneService`, since #134's Zone row,
+  December 2026): v7's params have no `jump_start`, sent with `option.WithJSONSet`, and its `Zone` no `plan_pending`:
+  both plans are read from the zone's raw JSON (`zonePlansOf`), as v7 marks `Zone.Plan` deprecated. The subscription
+  calls send the `CF_*` rate plan IDs earlier releases sent, not v7's enum (`pro`, ...), as a plan change cannot be
+  tried live. An httptest spec checks each call's method, path and body
 - List→adopt pre-existing zones before creating new ones; only a zone owned by the referenced account is adopted
   (the token may reach several accounts that hold the same domain)
 - `spec.name` and `spec.accountRef` are immutable via CEL
@@ -232,8 +231,9 @@ kubectl get dnsrecord -o yaml   # check Ready + cloudflareMetadata.recordID
 **Tunnel-specific design notes:**
 - `TunnelAPI` interface: `CreateTunnel/GetTunnel/ListTunnels/GetTunnelToken/CleanupTunnelConnections/DeleteTunnel`
 - `rc` is `cloudflare.AccountIdentifier(accountID)` — account-scoped
-- cloudflare-go v0's `UpdateTunnel` (still in v0.119) omits the tunnel ID from the request path, so renames are
-  impossible; `spec.name` and `spec.accountRef` are immutable via CEL (`self == oldSelf`)
+- `spec.accountRef` is immutable via CEL (`self == oldSelf`). `spec.name` is too until
+  `feat/generate-remaining-kinds`, since the SDK's update then omitted the tunnel ID from the request path; v7's
+  renames the tunnel in place
 - `CreateTunnel` requires a secret client-side; the controller sends 32 random bytes (base64) and never stores them
 - Deletion calls `CleanupTunnelConnections` first, which drops even active connectors, then `DeleteTunnel`;
   a running cloudflared is disconnected immediately (verified live)
@@ -270,15 +270,14 @@ kubectl get secret example-tunnel-token -o yaml  # TUNNEL_TOKEN for cloudflared
 
 **TunnelConfiguration-specific design notes:**
 - `TunnelConfigurationAPI` interface: v7's `zero_trust.TunnelCloudflaredConfigurationService` `Get` and `Update`
-  (v0.119's `GetTunnelConfiguration/UpdateTunnelConfiguration` until #134)
+  (since #134)
 - Cloudflare rejects a config whose last rule has a hostname or path, and rejects an empty rule list (verified live)
 - Cloudflare returns the config exactly as written plus `warp-routing: {enabled: false}` and an empty top-level
   `originRequest`; both count as "unchanged" (verified live — an idle reconcile does not bump the version). On v7
   (#134) the comparison is of the JSON sent and the JSON Cloudflare returns, both without zero values, so that a
   setting Cloudflare holds and v7 does not know still counts as drift
-- `originRequest` timeouts were not exposed while the calls were on v0.119, whose `TunnelDuration` marshals float
-  seconds but only unmarshals integers. v7 types them as integer seconds: `connectTimeout`, `tlsTimeout`,
-  `tcpKeepAlive` and `keepAliveTimeout` since #134, which the live spec writes and reads back
+- `originRequest` timeouts are integer seconds in v7: `connectTimeout`, `tlsTimeout`, `tcpKeepAlive` and
+  `keepAliveTimeout` since #134, which the live spec writes and reads back
 - Each hostname still needs a proxied CNAME to `<tunnelID>.cfargotunnel.com`: a `DNSRecord` with `tunnelRef` (since
   Launch readiness L3)
 - Drift is only corrected when something triggers a reconcile (spec change, Tunnel change, resync period)
@@ -519,9 +518,13 @@ names; deploy.md uses the dashboard's labels, so look those up when each branch 
   enough. Check a new one with a short-lived token holding only deploy.md's permissions, as above (ask first)
 
 #### SDK decision
-**Status:** Accepted 2026-10-09. Step 1 is done: kflare uses cloudflare-go **v0.119.0**. Step 3 is brought forward
-for generated kinds (2026-10-13): **v7** sits next to v0.119 since `feat/cloudflare-go-v7` (v7.12.0, v7.13.0 since
-2026-10-23, v7.14.0 since 2026-11-14), and the rule kinds use it since `feat/rulesets-v7`
+**Status:** ✅ Closed in December 2026: step 3 is done, and cloudflare-go v7 is kflare's only SDK.
+[#134](https://github.com/JonathanGraniero/kflare/issues/134) moved the last v0.119 callers (CloudflareAccount,
+TunnelConfiguration, Zone, WorkerScript and the e2e suite) onto v7, removed v0 from `pkg/cloudflare` and `go.mod`, and
+added a depguard rule that refuses `github.com/cloudflare/cloudflare-go`. Before that: accepted 2026-10-09, step 1
+(v0.119.0) done, and step 3 brought forward for generated kinds on 2026-10-13, v7 next to v0.119 since
+`feat/cloudflare-go-v7` (v7.12.0, v7.13.0 since 2026-10-23, v7.14.0 since 2026-11-14, v7.16.0 since 2026-12-12), the
+rule kinds on it since `feat/rulesets-v7`
 
 kflare pinned cloudflare-go v0.89.0 until October 2026, and its gaps kept costing features. Checked 2026-10-09:
 
@@ -569,7 +572,7 @@ Decided:
   not a `*cloudflare.Error`, so it stays retryable. The tests get v7's errors from the SDK itself, through `httptest`
 - Retries differ, and kflare keeps each SDK's defaults: v7 retries twice (0.5 s doubling, at most 8 s, or the
   `Retry-After` it is given) after a 408, 409, 429, 5xx or connection error; v0 retries a 429, 5xx or connection error
-  up to three times (1 s doubling, at most 30 s). The difference ends when the last controller leaves v0
+  up to three times (1 s doubling, at most 30 s). The difference ended with #134
 - v7's `Error()` reads `GET "<URL>": 404 Not Found <response body>`, too long for a condition. Since
   `feat/crud-reconciler`, `handleCloudflareError` writes `cfpkg.ErrorMessage(err)`, Cloudflare's messages and codes as
   v0 shows them (`namespace not found (10013)`, or `HTTP 503 Service Unavailable` without any); the returned error keeps
@@ -675,9 +678,7 @@ work unchanged.
   `feat/generator-controllers` the specs are generated, but for the WorkerScript ordering (`kvnamespace_test.go`)
 
 **KVNamespace design notes (verified live):**
-- `KVNamespaceAPI` interface: cloudflare-go v7's `kv.NamespaceService` (`New/Get/List/Update/Delete`). Until
-  `feat/crud-reconciler` it was v0's, which has no single-namespace read, so the controller listed every namespace and
-  matched the ID
+- `KVNamespaceAPI` interface: cloudflare-go v7's `kv.NamespaceService` (`New/Get/List/Update/Delete`)
 - Titles are unique per account (duplicate → 400, code 10014) and required (an empty one → 400, 10019, "title is
   required"; verified 2026-10-14); unknown namespace ID → 404 (10013) for GET, PUT and DELETE; rename (PUT) keeps the ID
   and returns the renamed namespace. The list takes `per_page` up to 1,000 (more: 400, code 10008) and returns an empty
@@ -721,10 +722,10 @@ work unchanged.
 - A WorkerScript binds a bucket in any jurisdiction since its move onto v7 (#134): an `r2BucketRef` binding sends its
   R2Bucket's jurisdiction, unless it is the default one, which keeps the upload hash earlier releases stored. Not tried
   live: the test account has no R2 subscription (#193). The upload goes through v7's `ScriptService.Update` with a
-  multipart body of kflare's own (`workerScriptService.Upload`), the one v0.119 sent: v7.16.0 writes the metadata as
-  form fields (`metadata.bindings.0.name`, `files.0`), where Cloudflare reads a `metadata` part of JSON. A spec reads
-  the upload off the wire. v7.16.0 also panics decoding a Worker's settings whose `placement` is `{}`, which the live
-  spec reads around (`option.WithResponseBodyInto`)
+  multipart body of kflare's own (`workerScriptService.Upload`), the one earlier releases sent: v7.16.0 writes the
+  metadata as form fields (`metadata.bindings.0.name`, `files.0`), where Cloudflare reads a `metadata` part of JSON. A
+  spec reads the upload off the wire. v7.16.0 also panics decoding a Worker's settings whose `placement` is `{}`, which
+  the live spec reads around (`option.WithResponseBodyInto`)
 
 **Not supported yet:**
 - Bucket configuration that Terraform models as separate resources: CORS, lifecycle rules, custom domains and the
@@ -812,8 +813,6 @@ creation, idle sync, placement, reordering, drift, deletion), and `WAFCustomRule
   `rules: null`; DELETE `/rulesets/{id}` removes it (204)
 - Unknown rule → 404, code 10002 (PATCH and DELETE); unknown ruleset → 404, code 10001; over the plan's quota → 400,
   code 50001 (also for a single-rule POST)
-- cloudflare-go v0.119's `DeleteRulesetRule` deletes the rule, then returns an untyped error: it treats the response
-  body as a failure. v7's `Rules.Delete` reads it (live, 2026-10-15)
 
 **Rulesets facts (dry runs on `kflare.dev`, 2026-10-09; nothing written):**
 - `kflare.dev` has no zone entry point in any phase: `GET .../rulesets/phases/{phase}/entrypoint` returns 404, code
@@ -1010,7 +1009,7 @@ An account-level custom IP list, for expressions such as `ip.src in $office_ips`
 - [ ] `AccessGroup` (include, exclude and require rules), `AccessPolicy` (a reusable, account-level policy that
   references groups) and `AccessApplication` (self-hosted: domains, session duration, and policies by reference with a
   precedence). One PR per kind if the branch grows large
-- [ ] Reusable policies (`/access/policies`) are in the SDK since v0.119; v0.89 could only create app-scoped policies
+- [ ] Reusable policies (`/access/policies`) are in v7
 - [ ] Deletion order: an application before its policies, a policy before its groups, using `protection.go`. Check
   live what Cloudflare refuses
 - [ ] Live e2e once Zero Trust is enabled (the free plan covers up to 50 users)
@@ -1021,7 +1020,7 @@ An account-level custom IP list, for expressions such as `ip.src in $office_ips`
 **Status:** ✅ Complete; generated since `feat/generate-managed-ruleset` (below)
 
 Deploys a Cloudflare managed ruleset to a zone, with overrides, through an `execute` rule in the
-`http_request_firewall_managed` phase. Built by hand on the v0.119 foundation (decided 2026-10-13), not generated;
+`http_request_firewall_managed` phase. Built by hand on the Rulesets foundation (decided 2026-10-13), not generated;
 `feat/rulesets-v7` moved its conversion to v7 with the other rule kinds.
 
 - [x] **Verified first** (live on `kflare.dev`, 2026-10-14; see the notes below): any entry point in this phase, even an
@@ -1457,12 +1456,13 @@ reconciler in one pull request, at the user's request on 2026-10-30. What was de
   `GET .../cfd_tunnel/<id>/token` still returned a token of 240 characters (probe tunnel, 2026-10-30, deleted). The
   hand-written Tunnel sent 32 random bytes that nothing read; the entry ignores the field
 - **Tunnels rename in place.** `PATCH .../cfd_tunnel/<id>` with a `name` renamed the probe tunnel, and a list by the new
-  name found it. v0.119's update left the ID out of the path, so `spec.name` was immutable until now
+  name found it. The SDK's update left the ID out of the path before, so `spec.name` was immutable until now
 - **A deleted tunnel stays readable.** `GET` after `DELETE` succeeded, with `deleted_at` set: Tunnel's `gone` hook
-- **Hooked kinds, Claude's call.** Zone, TunnelConfiguration and WorkerScript keep their fields and v0.119 calls, on the
-  shared loop. v7's `ZoneNewParams` has no `jump_start` and its `Zone` no `plan_pending`, and the dev token cannot
-  create a zone, so a move of Zone's create could not be checked. Moving a Worker's upload means a multipart request
-  whose bindings v7 types as a union of about 30 variants. Each of them is a later change of its own, with a live run
+- **Hooked kinds, Claude's call.** Zone, TunnelConfiguration and WorkerScript keep their hand-written fields and calls,
+  on the shared loop (#134 moved the calls onto v7). v7's `ZoneNewParams` has no `jump_start` and its `Zone` no
+  `plan_pending`, and the dev token cannot create a zone, so a move of Zone's create could not be checked. Moving a
+  Worker's upload means a multipart request whose bindings v7 types as a union of about 30 variants. Each of them is a
+  later change of its own, with a live run
 - **Two Zones may name one zone.** The first live run failed on it: Zone had gained claims with the shared loop, and the
   example's Zone reported `NameConflict` against the suite's. ARCHITECTURE.md supports that setup, so a Zone's label
   records its zone without blocking another (`sharedObjects`)
@@ -1614,9 +1614,9 @@ should not need an ID copied from status to do the same: manifests must be writa
 ## Rate limits
 
 Why the rate limit works as it does (ARCHITECTURE.md's [Rate limits](../ARCHITECTURE.md#rate-limits)), from 11 read-only
-calls with the dev token on 2026-10-31, on the Free plan, and measurements of both SDKs against a fake server. A real
-429 was never provoked: it would have blocked the account's real Workers and dashboard for five minutes, so what a 429
-carries, `Retry-After` included, comes from Cloudflare's docs.
+calls with the dev token on 2026-10-31, on the Free plan, and measurements of cloudflare-go against a fake server. A
+real 429 was never provoked: it would have blocked the account's real Workers and dashboard for five minutes, so what a
+429 carries, `Retry-After` included, comes from Cloudflare's docs.
 
 - Public and unauthenticated calls carry no `Ratelimit` header. Authenticated ones do, but not all: `GET /zones`,
   `/accounts/{id}`, `/zones/{id}/dns_records`, `/zones/{id}/rulesets` and `/accounts/{id}/workers/scripts` did, and
@@ -1629,15 +1629,13 @@ carries, `Retry-After` included, comes from Cloudflare's docs.
 - Whether `list_zones` draws on `default` as well is not known. A budget paces all of a token's calls as one, which is
   safe either way
 
-Measured against a server answering every call with 429 and `Retry-After: 3` (cloudflare-go v0.119, v7.13):
+Measured against a server answering every call with 429 and `Retry-After: 3` (cloudflare-go v7.13):
 
 | SDK | Requests | Took |
 |---|---|---|
 | v7 | 3 | 6 s: it sleeps for `Retry-After`, with no upper bound |
 | v7, with `x-should-retry: false` on the response | 1 | none |
-| v0 | 4 | 7 s: 1, 2 and 4 seconds, whatever `Retry-After` says |
 | v7, the transport refusing with an error | 3 | 1.3 s; the error's type survives |
-| v0, the transport refusing with an error | 4 | 7 s; the error's type survives |
 
 Decided against:
 
@@ -1674,9 +1672,7 @@ token's budget on one resource, whichever others are waiting. Hence `withRayID`,
 no time for the same reason.
 
 **The transport logs the IDs, not `handleCloudflareError`.** Errors returned from a deletion reach no condition, and
-each retry has an ID of its own. And cloudflare-go v0.119 does not hand a 429's or a 5xx's over: its retry loop sets a
-plain error (`received bad gateway response (HTTP 502), please try again later`), which it returns once its retries run
-out, so `ServiceError` and `RatelimitError` carry an ID only when built by hand.
+each retry has an ID of its own.
 
 **`client.UnsafeDisableDeepCopy`.** One scrape of 5,000 KVNamespaces in a real cache, averaged over 20:
 
@@ -1876,8 +1872,7 @@ Decisions behind the deploy guide's health checks (#83), and what was checked, o
     ends with its cf-ray (since kflare's own metrics, #142); a `CloudflareAccount` whose Secret is missing says
     `Secret "<name>" not found`, as the manager's cache words it, not the API server's `secrets "<name>" not found`;
     and a new input holds the Zone waiting for its account. A Zone's API error, which Cloudflare cannot be made to
-    return, has cloudflare-go v0.119's message for a 503 after its retries, which the Zone's calls return as is, in
-    place of v7's
+    return, has the message kflare writes for a 503 without a body
 - **The live suite checks both on every run** (`test/e2e/cloudflare_test.go`): each resource it waits for, of every
   kind, must be Ready for its current generation and Healthy and Current, and the D1Database and the Zone without an
   adoption policy (`AlreadyExists`) and the WAF rule Cloudflare refuses while its IP list does not exist
@@ -2016,7 +2011,7 @@ Account Settings Read, one expiring three minutes after it was made and one set 
 - **The printer column is a string.** A `date` column shows the time since a timestamp, and a future one as
   `<invalid>` (read in apiextensions-apiserver v0.37.2: `ConvertToHumanReadableDateType`, then `HumanDuration` of a
   negative duration)
-- **The verification uses cloudflare-go v7** (`accounts` and `user`), not v0, which #134 removes. They bring four
+- **The verification uses cloudflare-go v7** (`accounts` and `user`). They bring four
   packages into the manager (`accounts`, `user`, `organizations`, `tenants`), 57,344 bytes of a stripped build
 
 **On kind** (`kflare-dev`, Kubernetes 1.34.11), the branch's manager run on this machine, scoped by a label to one
@@ -2221,8 +2216,8 @@ to be started without answering them, so each went as the issue proposed.
   `differences`. `TunnelConfiguration` names `defaultService` for its catch-all rule and `ingress` for the rest;
   `IPList` adds `items` through `syncedDifferences`, which lists them (a call the hook's object does not answer) and
   records how many there are. `WorkerScript` stays out: its comparison is the hash of what kflare uploaded last and
-  Cloudflare's modification time, which say nothing of a Worker kflare did not upload, and reading a Worker's script
-  and bindings back is a v0 call #134 is removing. A key edited on an observed resource differs only from the object
+  Cloudflare's modification time, which say nothing of a Worker kflare did not upload, and v7.16.0 cannot read a
+  Worker's settings back (the R2Bucket design notes). A key edited on an observed resource differs only from the object
   its status names already: one with the new key from the start finds its object by that key, and matches
 - **Settings kinds observed** (#195, `feat/observe-settings-kinds`): the shared settings reconciler reads the settings
   and names, through the generated `fields` (API name to spec field), the top-level settings `differing` finds. An

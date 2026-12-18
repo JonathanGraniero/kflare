@@ -115,9 +115,8 @@ uploaded: before the read, a Secret that any account names (`isTokenSecret`: its
 token. Should the accounts not be listed, the binding is refused and asked for again after a minute.
 
 Each controller declares a narrow interface over the Cloudflare SDK (for example `DNSRecordAPI`) holding only the calls it
-makes. The production client (`pkg/cloudflare.Client`) embeds cloudflare-go v0 and satisfies all of them, except those of
-the generated kinds, such as `KVNamespaceAPI`, and of the rule kinds (`RulesetRuleAPI`): each is part of a cloudflare-go
-v7 service, built from the client's v7 options. Tests inject fakes.
+makes. Each is part of a cloudflare-go v7 service, built from the production client's v7 options
+(`pkg/cloudflare.Client`), or the client itself for `CloudflareAccountAPI`. Tests inject fakes.
 
 ## The reconcile loop
 
@@ -586,8 +585,7 @@ or not, so kflare:
   ManagedRuleset's managed ruleset (`RulesetConflict`), or a Free zone's only rate limiting rule (`TerminalError`). The
   deploy guide's [Several clusters sharing a zone](docs/deploy.md#several-clusters-sharing-a-zone) has the steps.
 - Writes one rule at a time, and creates the entry point only when the zone has none. It never replaces an entry point
-  as a whole: that would replace the rules it does not manage. The calls are cloudflare-go v7's: v0.119 cannot create
-  or edit a single rule, and fails on the answer to a rule delete.
+  as a whole: that would replace the rules it does not manage.
 - Compares the rule as Cloudflare returns it, as JSON, with the rule it would send: the fields Cloudflare sets (ID,
   version, last update) aside, and Cloudflare's defaults counted as set (a rule is enabled, a skip rule logs its
   matches, an execute rule runs the managed ruleset's latest version). A field set outside kflare is a difference too.
@@ -672,11 +670,9 @@ and kflare-gen generates them from cloudflare-go v7's service for the product: t
 | 429, and a call kflare kept back for a rate limit | Waited out | The resource comes back after the wait, with no error. One that was `Ready` stays so, and any other reports reason `RateLimited` (see [Rate limits](#rate-limits)). |
 | 5xx, network errors, timeouts | Retryable | `Ready=False` with reason `APIError`; the error is returned so controller-runtime retries with exponential back-off (5 ms doubling up to about 16 minutes per resource). |
 
-cloudflare-go names its 401 error `AuthorizationError` and its 403 error `AuthenticationError`, the reverse of what the
-names suggest; `pkg/cloudflare/errors.go` documents the mapping. The generated SDK, cloudflare-go v7, returns one
-error type, `*cloudflare.Error`, for every status, and `errors.go` classifies it by status in the same way. A condition
-gives Cloudflare's messages and codes, such as `namespace not found (10013)`, for both SDKs (`cfpkg.ErrorMessage`); the
-returned error, which controller-runtime logs, also names the request.
+cloudflare-go v7 returns one error type, `*cloudflare.Error`, for every status, and `pkg/cloudflare/errors.go`
+classifies it by status. A condition gives Cloudflare's messages and codes, such as `namespace not found (10013)`
+(`cfpkg.ErrorMessage`); the returned error, which controller-runtime logs, also names the request.
 
 A failure's condition ends in the response's `cf-ray` ID, which Cloudflare support asks for, and keeps the first one for
 as long as the resource fails the same way (`withRayID`). This is not a detail: kflare's watches have no generation
@@ -684,23 +680,21 @@ predicate, so a change to status reconciles the resource at once, past its back-
 dropped by the API server and starts nothing, which is what stops a failing resource, so every message must be the same
 from one attempt to the next. With a new ID in the message each time, one refused call became a loop of hundreds of
 calls a second (`docs/design-notes.md`, [Metrics](docs/design-notes.md#metrics)). The transport logs each attempt's
-ID. v0 reports a 429 or a 5xx with a plain error once its retries run out, so a condition has an ID for those on v7's
-kinds only.
+ID.
 
 Every controller reconciles one resource at a time, unless `--max-concurrent-reconciles` says more (see
 [Reconciles at once](#reconciles-at-once)), so a call that never returns would stall its kind. Two timeouts prevent
 that:
 
-- **Each request.** Both SDKs send their requests through one HTTP client in `pkg/cloudflare` (shared, so that
+- **Each request.** cloudflare-go sends its requests through one HTTP client in `pkg/cloudflare` (shared, so that
   connections are reused across reconciles), whose transport is a copy of Go's default: it keeps the standard proxy
   variables and HTTP/2, and its 30-second dial timeout. On top, a TLS handshake may take 10 seconds, the response may
   take a minute to start once the request is sent, and a whole request two minutes, so a stalled upload or response
   body ends too. An HTTP/2 connection that goes 30 seconds without a frame from Cloudflare gets a ping, and is closed
   if the ping gets no answer within 15 seconds: without the ping, a request that times out leaves a dead connection
-  in use for the next ones. cloudflare-go v7 retries a request that timed out twice, as it does a connection error;
-  v0 retries a connection error, such as a TLS handshake that timed out, but not a request that timed out.
+  in use for the next ones. cloudflare-go v7 retries a request that timed out twice, as it does a connection error.
 - **Each reconcile.** controller-runtime cancels a reconcile's context after the manager's `--reconcile-timeout` (5
-  minutes; the chart's `reconcileTimeout`), which both SDKs and the Kubernetes client honor. The Cloudflare call it
+  minutes; the chart's `reconcileTimeout`), which cloudflare-go and the Kubernetes client honor. The Cloudflare call it
   cuts short fails, and the resource reports `APIError`, with the context's cause, `reconciliation timeout`, in the
   message: the status write gets a context of its own (`statusContext`), since the reconcile's has run out. The
   error is returned, so the resource is retried with back-off, and the controller goes on to the next resource.
@@ -768,7 +762,7 @@ every call for five minutes. One manager may serve many Cloudflare accounts, who
 kind's workers, one unless `--max-concurrent-reconciles` says more, so `pkg/cloudflare/ratelimit.go` has two jobs:
 keep kflare under the limit, and keep one account's limit from holding up the others.
 
-- **One budget per API token.** Both SDKs send through one HTTP client, whose transport finds each request's token in
+- **One budget per API token.** Every call goes through one HTTP client, whose transport finds each request's token in
   its `Authorization` header and keeps a budget by a hash of it, so no caller has to pass anything and a Client needs
   no cache. `CloudflareAccount`s sharing a token share its budget. That follows what Cloudflare counts: a budget per
   account would send N times the limit with a user's token that reaches N accounts. A rotated token gets a new budget,
@@ -782,8 +776,8 @@ keep kflare under the limit, and keep one account's limit from holding up the ot
   `t` seconds, so that kflare gives way to whatever else spends the quota. Over 10 seconds, requests fail unsent rather
   than wait: a block is longer than a request's 2-minute timeout, and a waiting request would keep its worker from every
   other account's resources. For the same reason a 429 is passed on marked `x-should-retry: false`, since v7 otherwise
-  sleeps for all of `Retry-After` inside the reconcile. v0 ignores `Retry-After` and retries after 1, 2 and 4 seconds:
-  the hold fails those unsent, but such a call still takes 7 seconds, so reconciles ask first.
+  sleeps for all of `Retry-After` inside the reconcile. v7 still retries a call the hold refuses, twice: the hold fails
+  those unsent too, but such a call still takes over a second, so reconciles ask first.
 - **Asking first.** Each reconcile calls `cfpkg.Admit` once it has its token, before any SDK (`admit`). During a hold,
   or with the budget spent, it returns with `RequeueAfter`, and the worker goes on to the next resource, which may be
   of another account. Each such reconcile gets a turn of its own, one per request the budget can pay for, so a backlog
@@ -1001,6 +995,3 @@ a token Secret in a namespace where the installation may no longer use Secrets, 
   one zone's settings, and each orders only its own rules in a phase, with a Warning Event (`OtherKflareRules`) where
   their rules share one. Overlapping scopes are not detected: both installations reconcile what both select, which
   through one Cloudflare account still makes one object.
-- **No kind calls the legacy SDK.** Every kind uses the generated SDK, v7; cloudflare-go v0.119 stays a dependency until
-  #134 removes it. A WorkerScript uploads through v7's script service with a body of kflare's own
-  (`workerScriptService`): v7.16.0 sends the upload's metadata as form fields, where Cloudflare reads one part of JSON.

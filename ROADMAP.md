@@ -64,7 +64,8 @@ it over, a rule kflare did not create included (see
 [Observing without writing](docs/deploy.md#observing-without-writing)). The chart keeps a standby, on another node
 from the leader where the cluster has one, and can install Prometheus alerts, each with a runbook, and a Grafana
 dashboard (see [Alerts and a dashboard](docs/deploy.md#alerts-and-a-dashboard)). A release is tagged only once the
-live suite has passed on its commit.
+live suite has passed on its commit. Every kind calls Cloudflare through one SDK, cloudflare-go v7, and a
+`WorkerScript` binds an R2 bucket in any jurisdiction.
 
 ## Next
 
@@ -75,10 +76,9 @@ Before more resource kinds, the work that decides whether kflare can be trusted 
 - **Installations that overlap**: tests where someone relabels a namespace to cross from one installation to the
   other, and where two releases share a leader election ID, then a warning when two scopes overlap
   ([#189](https://github.com/JonathanGraniero/kflare/issues/189))
-- **One Cloudflare SDK**: `Zone` and `WorkerScript` still call the older one
-  ([#134](https://github.com/JonathanGraniero/kflare/issues/134)), which also keeps `WorkerScript` from being
-  observed, as kflare cannot read a Worker back yet. `WorkerScript`'s binding field names need a decision before any
-  kind can become `v1beta1` ([#194](https://github.com/JonathanGraniero/kflare/issues/194))
+- **`WorkerScript`**: kflare cannot read a Worker back yet, which keeps `WorkerScript` from being observed. Its binding
+  field names need a decision before any kind can become `v1beta1`
+  ([#194](https://github.com/JonathanGraniero/kflare/issues/194))
 
 ### More resource kinds
 
