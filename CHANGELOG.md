@@ -50,7 +50,9 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 - `WorkerScript`'s binding fields `plainText`, `kvNamespaceID` and `r2BucketName`: use `text`, `namespaceID` and
   `bucketName` ([#194](https://github.com/JonathanGraniero/kflare/issues/194)). They work as before until v0.8.0 at the
-  earliest, which may remove them; a binding that sets both names is refused.
+  earliest, which may remove them; a binding that sets both names is refused. Move to the new names once this release's
+  manager runs: an earlier one, still leading during the upgrade or after a rollback, ignores them and would upload the
+  binding empty.
 
 ## v0.6.5 (alpha)
 
