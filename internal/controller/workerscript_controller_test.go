@@ -243,10 +243,10 @@ var _ = Describe("WorkerScript Controller", func() {
 				CompatibilityDate:  "2024-09-23",
 				CompatibilityFlags: []string{"nodejs_compat"},
 				Bindings: []cloudflarev1alpha1.WorkerBinding{
-					{Name: "GREETING", PlainText: new("hello")},
+					{Name: "GREETING", Text: new("hello")},
 					{Name: "API_KEY", SecretKeyRef: &cloudflarev1alpha1.WorkerKeyReference{Name: bindingSecret, Key: "api-key"}},
-					{Name: "CACHE", KVNamespaceID: new("kv-123")},
-					{Name: "BUCKET", R2BucketName: new("assets")},
+					{Name: "CACHE", NamespaceID: new("kv-123")},
+					{Name: "BUCKET", BucketName: new("assets")},
 				},
 			},
 		}
@@ -555,7 +555,7 @@ var _ = Describe("WorkerScript Controller", func() {
 			before := corrections("WorkerScript")
 
 			ws := getWorker()
-			ws.Spec.Bindings[0].PlainText = new("changed")
+			ws.Spec.Bindings[0].Text = new("changed")
 			Expect(k8sClient.Update(ctx, ws)).To(Succeed())
 
 			_, err = reconcileWorker(r)
@@ -917,6 +917,9 @@ var _ = Describe("WorkerScript Controller", func() {
 			})
 		}
 
+		const oneSource = "exactly one of text, secretKeyRef, kvNamespaceRef, namespaceID, r2BucketRef or bucketName"
+		const typeMismatch = "type must match the source"
+
 		DescribeTable("rejects invalid specs",
 			func(mutate func(*cloudflarev1alpha1.WorkerScriptSpec), message string) {
 				Expect(create(mutate)).To(MatchError(ContainSubstring(message)))
@@ -929,22 +932,76 @@ var _ = Describe("WorkerScript Controller", func() {
 			}, "exactly one of script or scriptConfigMapRef"),
 			Entry("a binding with two sources", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
 				s.Bindings[0].KVNamespaceID = new("kv")
-			}, "exactly one of plainText, secretKeyRef, kvNamespaceRef, kvNamespaceID, r2BucketRef or r2BucketName"),
-			Entry("a binding with both kvNamespaceRef and kvNamespaceID", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+			}, oneSource),
+			Entry("a binding with both kvNamespaceRef and namespaceID", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
 				s.Bindings[2].KVNamespaceRef = &corev1.LocalObjectReference{Name: "kv"}
-			}, "exactly one of plainText, secretKeyRef, kvNamespaceRef, kvNamespaceID, r2BucketRef or r2BucketName"),
-			Entry("a binding with both r2BucketRef and r2BucketName", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+			}, oneSource),
+			Entry("a binding with both r2BucketRef and bucketName", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
 				s.Bindings[3].R2BucketRef = &corev1.LocalObjectReference{Name: "bucket"}
-			}, "exactly one of plainText, secretKeyRef, kvNamespaceRef, kvNamespaceID, r2BucketRef or r2BucketName"),
+			}, oneSource),
 			Entry("a binding with no source", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
-				s.Bindings[0].PlainText = nil
-			}, "exactly one of plainText, secretKeyRef, kvNamespaceRef, kvNamespaceID, r2BucketRef or r2BucketName"),
+				s.Bindings[0].Text = nil
+			}, oneSource),
+			Entry("a type the API does not have", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[0].Type = "queue"
+			}, "Unsupported value"),
+			Entry("plain_text on a secret", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[1].Type = "plain_text"
+			}, typeMismatch),
+			Entry("secret_text on a text", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[0].Type = "secret_text"
+			}, typeMismatch),
+			Entry("kv_namespace on a bucket", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[3].Type = "kv_namespace"
+			}, typeMismatch),
+			Entry("r2_bucket on a namespace", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[2].Type = "r2_bucket"
+			}, typeMismatch),
 			Entry("duplicate binding names", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
 				s.Bindings[1].Name = s.Bindings[0].Name
 			}, "Duplicate value"),
 			Entry("an invalid script name", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
 				s.Name = "Not_Valid"
 			}, "spec.name"),
+		)
+
+		DescribeTable("refuses a binding that sets a field and its deprecated name, with that message alone",
+			func(mutate func(*cloudflarev1alpha1.WorkerScriptSpec), message string) {
+				err := create(mutate)
+				Expect(err).To(MatchError(ContainSubstring(message)))
+				Expect(err).NotTo(MatchError(ContainSubstring(oneSource)), "the two names are one source")
+			},
+			Entry("text", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[0].PlainText = new("hello")
+			}, "set text only: plainText is its deprecated name"),
+			Entry("namespaceID", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[2].KVNamespaceID = new("kv-123")
+			}, "set namespaceID only: kvNamespaceID is its deprecated name"),
+			Entry("bucketName", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[3].R2BucketName = new("assets")
+			}, "set bucketName only: r2BucketName is its deprecated name"),
+		)
+
+		DescribeTable("accepts the type of each source, and the deprecated names",
+			func(mutate func(*cloudflarev1alpha1.WorkerScriptSpec)) {
+				Expect(create(mutate)).To(Succeed())
+			},
+			Entry("the API's names, with their types", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				for i, t := range []string{"plain_text", "secret_text", "kv_namespace", "r2_bucket"} {
+					s.Bindings[i].Type = t
+				}
+			}),
+			Entry("the deprecated names, with their types", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[0] = cloudflarev1alpha1.WorkerBinding{Name: "GREETING", Type: "plain_text", PlainText: new("hello")}
+				s.Bindings[2] = cloudflarev1alpha1.WorkerBinding{Name: "CACHE", Type: "kv_namespace", KVNamespaceID: new("kv")}
+				s.Bindings[3] = cloudflarev1alpha1.WorkerBinding{Name: "BUCKET", Type: "r2_bucket", R2BucketName: new("b")}
+			}),
+			Entry("references, with their types", func(s *cloudflarev1alpha1.WorkerScriptSpec) {
+				s.Bindings[2] = cloudflarev1alpha1.WorkerBinding{Name: "CACHE", Type: "kv_namespace",
+					KVNamespaceRef: &corev1.LocalObjectReference{Name: "kv"}}
+				s.Bindings[3] = cloudflarev1alpha1.WorkerBinding{Name: "BUCKET", Type: "r2_bucket",
+					R2BucketRef: &corev1.LocalObjectReference{Name: "bucket"}}
+			}),
 		)
 
 		It("rejects changing spec.name", func() {

@@ -488,7 +488,7 @@ annotations:
           name: my-account
         bindings:
         - name: GREETING
-          plainText: Hello
+          text: Hello
         - name: API_KEY
           secretKeyRef:
             key: api-key

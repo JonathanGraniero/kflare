@@ -8,6 +8,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -310,18 +311,19 @@ func resolveWorkerUpload(ctx context.Context, c client.Client, ws *cloudflarev1a
 		script, format, ws.Spec.CompatibilityDate, ws.Spec.CompatibilityFlags)
 
 	for _, b := range ws.Spec.Bindings {
+		b = withAPINames(b)
 		var kind, value, hashed string
 		switch {
-		case b.PlainText != nil:
-			kind, value, hashed = "plainText", *b.PlainText, *b.PlainText
+		case b.Text != nil:
+			kind, value, hashed = "plainText", *b.Text, *b.Text
 		case b.KVNamespaceRef != nil:
 			namespaceID, srcErr := bindingKVNamespace(ctx, c, ws, b)
 			if srcErr != nil {
 				return srcErr
 			}
 			kind, value, hashed = "kvNamespace", namespaceID, namespaceID
-		case b.KVNamespaceID != nil:
-			kind, value, hashed = "kvNamespace", *b.KVNamespaceID, *b.KVNamespaceID
+		case b.NamespaceID != nil:
+			kind, value, hashed = "kvNamespace", *b.NamespaceID, *b.NamespaceID
 		case b.R2BucketRef != nil:
 			bucketName, jurisdiction, srcErr := bindingR2Bucket(ctx, c, ws, b)
 			if srcErr != nil {
@@ -335,8 +337,8 @@ func resolveWorkerUpload(ctx context.Context, c client.Client, ws *cloudflarev1a
 				refs[workerBindingJurisdiction(b.Name)] = jurisdiction
 				hashed += " jurisdiction=" + jurisdiction
 			}
-		case b.R2BucketName != nil:
-			kind, value, hashed = "r2Bucket", *b.R2BucketName, *b.R2BucketName
+		case b.BucketName != nil:
+			kind, value, hashed = "r2Bucket", *b.BucketName, *b.BucketName
 		case b.SecretKeyRef != nil:
 			secret, version, srcErr := bindingSecret(ctx, c, ws.Namespace, b)
 			if srcErr != nil {
@@ -377,15 +379,16 @@ func workerUpload(ws *cloudflarev1alpha1.WorkerScript, refs map[string]string) w
 // workerBinding is b, a binding of a kind its fields tell, in the upload.
 func workerBinding(b cloudflarev1alpha1.WorkerBinding,
 	refs map[string]string) workers.ScriptUpdateParamsMetadataBindingUnion {
+	b = withAPINames(b)
 	value := refs[workerBindingValue(b.Name)]
 	switch {
-	case b.KVNamespaceRef != nil, b.KVNamespaceID != nil:
+	case b.KVNamespaceRef != nil, b.NamespaceID != nil:
 		var kv workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindKVNamespace
 		kv.Name.Value, kv.Name.Present = b.Name, true
 		kv.Type.Value, kv.Type.Present = workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindKVNamespaceTypeKVNamespace, true
 		kv.NamespaceID.Value, kv.NamespaceID.Present = value, true
 		return kv
-	case b.R2BucketRef != nil, b.R2BucketName != nil:
+	case b.R2BucketRef != nil, b.BucketName != nil:
 		var r2 workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindR2Bucket
 		r2.Name.Value, r2.Name.Present = b.Name, true
 		r2.Type.Value, r2.Type.Present = workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindR2BucketTypeR2Bucket, true
@@ -401,13 +404,24 @@ func workerBinding(b cloudflarev1alpha1.WorkerBinding,
 		secret.Type.Value, secret.Type.Present = workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindSecretTextTypeSecretText, true
 		secret.Text.Value, secret.Text.Present = value, true
 		return secret
-	default: // plainText, as the CRD lets a binding set exactly one source.
+	default: // text, as the CRD lets a binding set exactly one source.
 		var text workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindPlainText
 		text.Name.Value, text.Name.Present = b.Name, true
 		text.Type.Value, text.Type.Present = workers.ScriptUpdateParamsMetadataBindingsWorkersBindingKindPlainTextTypePlainText, true
 		text.Text.Value, text.Text.Present = value, true
 		return text
 	}
+}
+
+// withAPINames returns b with its deprecated fields under the names they stand
+// for, which the CRD refuses to see set together (#194). The hash keeps its
+// labels, so renaming a field uploads nothing.
+func withAPINames(b cloudflarev1alpha1.WorkerBinding) cloudflarev1alpha1.WorkerBinding {
+	b.Text = cmp.Or(b.Text, b.PlainText)
+	b.NamespaceID = cmp.Or(b.NamespaceID, b.KVNamespaceID)
+	b.BucketName = cmp.Or(b.BucketName, b.R2BucketName)
+	b.PlainText, b.KVNamespaceID, b.R2BucketName = nil, nil, nil
+	return b
 }
 
 // scriptSource returns the Worker code from spec.script or the referenced ConfigMap.

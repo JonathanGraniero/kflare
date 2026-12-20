@@ -298,8 +298,11 @@ kubectl get tunnelconfiguration -o yaml   # check Ready + cloudflareMetadata.ver
 - [x] `api/v1alpha1/workerscript_types.go`
   - `spec`: `name` (immutable), `accountRef` (immutable), exactly one of `script` / `scriptConfigMapRef {name, key}`,
     `format` (`module` default, or `serviceWorker`), `compatibilityDate`, `compatibilityFlags`,
-    `bindings[]` (exactly one of `plainText`, `secretKeyRef {name, key}`, `kvNamespaceRef`, `kvNamespaceID`,
-    `r2BucketRef`, `r2BucketName`; the refs were added with KVNamespace and R2Bucket)
+    `bindings[]` (exactly one of `text`, `secretKeyRef {name, key}`, `kvNamespaceRef`, `namespaceID`,
+    `r2BucketRef`, `bucketName`; the refs were added with KVNamespace and R2Bucket). Until #194 the three were
+    `plainText`, `kvNamespaceID` and `r2BucketName`, kept as deprecated names: a binding that sets both names is
+    refused, and an optional `type` (Cloudflare's) must match the source. The upload hash keeps the old labels, so a
+    renamed field uploads nothing (a spec pins the hash)
   - `status.conditions`, `status.cloudflareMetadata` (etag, modifiedOn at full precision), `status.appliedHash`
 - [x] `internal/controller/workerscript_controller.go`
   - Uploads when the desired-state hash changes, when the Worker is missing, or when Cloudflare's `modified_on`

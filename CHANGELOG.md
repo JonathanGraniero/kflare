@@ -12,8 +12,19 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ## Unreleased
 
+### Breaking changes
+
+- **`WorkerScript`'s bindings check the API's names** ([#194](https://github.com/JonathanGraniero/kflare/issues/194)).
+  Its CRD gains CEL rules, which `make crd-compat` reports, but no binding a v0.6.5 manifest holds is refused: the rules
+  refuse only a binding that sets a field and its deprecated name, or a `type` that does not match its source, and
+  v0.6.5 had neither. Nothing to do to upgrade.
+
 ### Added
 
+- `WorkerScript`'s bindings take Cloudflare's names: `text`, `namespaceID` and `bucketName`, and an optional `type`
+  (`plain_text`, `secret_text`, `kv_namespace` or `r2_bucket`) that must match the binding's source
+  ([#194](https://github.com/JonathanGraniero/kflare/issues/194)). Renaming a field uploads nothing: a binding hashes as
+  it did under its old name.
 - A `WorkerScript` binds an R2 bucket in any jurisdiction: an `r2BucketRef` that names an `R2Bucket` in `eu`, `us`,
   `fedramp` or `fedramp-high` uploads with it, where it reported `R2BucketJurisdictionUnsupported`
   ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). The reason is gone, and so is its line in the Argo
@@ -34,6 +45,12 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 - cloudflare-go v0.119, which kflare carried next to v7: every kind calls Cloudflare through v7 now, with one retry
   policy and one error type ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). Nothing changes in
   manifests or in what kflare sends Cloudflare.
+
+### Deprecated
+
+- `WorkerScript`'s binding fields `plainText`, `kvNamespaceID` and `r2BucketName`: use `text`, `namespaceID` and
+  `bucketName` ([#194](https://github.com/JonathanGraniero/kflare/issues/194)). They work as before until v0.8.0 at the
+  earliest, which may remove them; a binding that sets both names is refused.
 
 ## v0.6.5 (alpha)
 
