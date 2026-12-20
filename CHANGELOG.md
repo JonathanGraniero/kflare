@@ -14,6 +14,11 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ### Added
 
+- **`ZoneSettings`**: a zone's settings, a field each: the SSL/TLS encryption mode, Always Use HTTPS, the minimum TLS
+  version, HSTS, caching, security level and the rest of the 36 a Free zone can change, each written live on a Free
+  zone. It writes only the settings it sets, one ZoneSettings configures a zone, and deleting it writes each setting
+  back to Cloudflare's default unless it adopted them or the retain policy is set. Its token needs Zone · Zone
+  Settings · Edit ([deploy.md](docs/deploy.md#1-create-a-cloudflare-api-token)).
 - A `WorkerScript` binds an R2 bucket in any jurisdiction: an `r2BucketRef` that names an `R2Bucket` in `eu`, `us`,
   `fedramp` or `fedramp-high` uploads with it, where it reported `R2BucketJurisdictionUnsupported`
   ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). The reason is gone, and so is its line in the Argo

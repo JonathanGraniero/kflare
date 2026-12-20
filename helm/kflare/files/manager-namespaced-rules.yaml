@@ -43,6 +43,7 @@
   - workerroutes
   - workerscripts
   - zones
+  - zonesettings
   verbs:
   - create
   - delete
@@ -74,6 +75,7 @@
   - workerroutes/finalizers
   - workerscripts/finalizers
   - zones/finalizers
+  - zonesettings/finalizers
   verbs:
   - update
 - apiGroups:
@@ -99,6 +101,7 @@
   - workerroutes/status
   - workerscripts/status
   - zones/status
+  - zonesettings/status
   verbs:
   - get
   - patch

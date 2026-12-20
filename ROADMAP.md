@@ -15,7 +15,7 @@ since what people ask for decides the order. What a release may change meanwhile
 | Workers and storage | `WorkerScript`, `WorkerRoute`, `KVNamespace`, `R2Bucket`, `D1Database` |
 | Security | `WAFCustomRule`, `RateLimitRule`, `ManagedRuleset`, `IPList` |
 | Rules (the products that replace Page Rules) | `TransformRule`, `RedirectRule`, `CacheRule`, `ConfigurationRule`, `OriginRule` |
-| Zone settings | `ManagedTransform` |
+| Zone settings | `ManagedTransform`, `ZoneSettings` |
 | Cloudflare for SaaS | `CustomHostname` |
 
 Each is tested live against a real Cloudflare account on the Free plan, in GitHub Actions, with an API token holding

@@ -1629,6 +1629,193 @@ settingsKinds:
         Every transform is off on kflare.dev, which nobody has configured (read live on 2026-10-22 and 2026-10-23), and
         the reset turns them all off ("Disables all Managed Transforms", Cloudflare's API documentation).
 
+  - kind: ZoneSettings
+    service: zones.SettingService
+    shortName: cfzonesettings
+    noun: zone settings
+    doc: |
+      ZoneSettings is the Schema for the zonesettings API.
+      It configures a zone's settings, each by its ID: the SSL/TLS encryption
+      mode, Always Use HTTPS, the minimum TLS version, HSTS, caching and the
+      zone's other settings. One ZoneSettings configures a zone, and only the
+      settings it sets. Deleting it writes each setting it sets back to the
+      value a zone nobody configured holds, unless the retain deletion policy
+      is set or it adopted them.
+    sample:
+      ssl: strict
+      alwaysUseHTTPS: "on"
+      minTLSVersion: "1.2"
+      securityHeader:
+        strictTransportSecurity:
+          enabled: true
+          maxAge: 31536000
+    tests:
+      - ssl: flexible
+        alwaysOnline: "on"
+        automaticHTTPSRewrites: "off"
+        brotli: "off"
+        browserCacheTTL: 7200
+        browserCheck: "off"
+        cacheLevel: basic
+        challengeTTL: 3600
+        developmentMode: "on"
+        earlyHints: "on"
+        edgeCacheTTL: 14400
+        emailObfuscation: "off"
+        h2Prioritization: "on"
+        hotlinkProtection: "on"
+        http3: "off"
+        ipGeolocation: "off"
+        ipv6: "off"
+        nel:
+          enabled: false
+        opportunisticEncryption: "off"
+        opportunisticOnion: "off"
+        preRender: "on"
+        privacyPass: "off"
+        pseudoIPV4: add_header
+        replaceInsecureJS: "off"
+        rocketLoader: "on"
+        searchForAgents: "on"
+        securityHeader:
+          strictTransportSecurity:
+            includeSubdomains: true
+            nosniff: true
+            preload: true
+        securityLevel: high
+        serverSideExclude: "off"
+        tls12Only: "on"
+        tls13: "off"
+        tlsClientAuth: "on"
+        webmcpEnabled: "on"
+        websockets: "off"
+    fields:
+      ssl:
+        pickedBy:
+          setting: ssl_automatic_mode
+          while: auto
+          written: custom
+          reason: >-
+            While ssl_automatic_mode is auto (Automatic SSL/TLS), Cloudflare picks the encryption mode itself; writing
+            ssl turned it custom a few seconds later, and writing it auto handed the mode back (kflare.dev, 2026-10-27).
+            On 2026-12-20 ssl kept the mode last written for more than 40 seconds after auto was written back, until
+            Cloudflare picked again, so whether someone configured it is read from ssl_automatic_mode alone.
+      challenge_ttl:
+        validation:
+          integer: true
+          reason: >-
+            The OpenAPI spec types it a number, but every value its enum lists is a whole number of seconds.
+      edge_cache_ttl:
+        validation:
+          integer: true
+          reason: >-
+            The OpenAPI spec types it a number, but every value its enum lists is a whole number of seconds.
+      security_header.strict_transport_security.max_age:
+        validation:
+          integer: true
+          minimum: 0
+          reason: >-
+            Cloudflare refuses a negative max_age, saying it must be an integer and at least zero (1048), and keeps the
+            whole part of 1.5 (kflare.dev, 2026-10-27).
+    unconfigured:
+      values:
+        always_online: "off"
+        always_use_https: "off"
+        automatic_https_rewrites: "on"
+        brotli: "on"
+        browser_cache_ttl: 14400
+        browser_check: "on"
+        cache_level: aggressive
+        challenge_ttl: 1800
+        development_mode: "off"
+        early_hints: "off"
+        edge_cache_ttl: 7200
+        email_obfuscation: "on"
+        h2_prioritization: "off"
+        hotlink_protection: "off"
+        http3: "on"
+        ip_geolocation: "on"
+        ipv6: "on"
+        min_tls_version: "1.0"
+        nel.enabled: true
+        opportunistic_encryption: "on"
+        opportunistic_onion: "on"
+        pre_render: "off"
+        privacy_pass: "on"
+        pseudo_ipv4: "off"
+        replace_insecure_js: "on"
+        rocket_loader: "off"
+        search_for_agents: "off"
+        security_header.strict_transport_security.enabled: false
+        security_header.strict_transport_security.include_subdomains: false
+        security_header.strict_transport_security.max_age: 0
+        security_header.strict_transport_security.nosniff: false
+        security_header.strict_transport_security.preload: false
+        security_level: medium
+        server_side_exclude: "on"
+        tls_1_2_only: "off"
+        tls_1_3: "on"
+        tls_client_auth: "off"
+        webmcp_enabled: "off"
+        websockets: "on"
+      reason: >-
+        kflare.dev's settings, which nobody has configured (read live 2026-12-19): every modified_on null but those
+        the probes of 2026-10-27 wrote and restored. The probes of 2026-12-20 wrote each test value on kflare.dev, which
+        took it, and restored every setting.
+    ignore:
+      0rtt: >-
+        Its ID starts with a digit, so cloudflare-go v7's name for it ("0rtt") is no exported Go name, which a field
+        needs.
+      advanced_ddos: Not editable on a Free zone (editable false, read live 2026-12-19).
+      aegis: >-
+        The OpenAPI spec names its value zones_cache-rules_aegis_value, not zones_aegis_value, which is where
+        kflare-gen finds a setting's value.
+      automatic_platform_optimization: Not editable on a Free zone (editable false, read live 2026-12-19).
+      avif: Not editable on a Free zone (editable false, read live 2026-12-19).
+      china_network_enabled: Not editable on a Free zone (no editable flag, read live 2026-12-19).
+      ciphers: Its value is a list of strings, which kflare-gen cannot write by the setting's ID yet.
+      cname_flattening: >-
+        Its other value, flatten_all, is refused on a Free zone (1056, "flatten_all is only allowed on paid
+        plans", kflare.dev, 2026-12-20).
+      content_converter: Not editable on a Free zone (editable false, read live 2026-12-19).
+      http2: Not editable on a Free zone (editable false, read live 2026-12-19).
+      image_resizing: Not editable on a Free zone (editable false, read live 2026-12-19).
+      max_upload: >-
+        A Free zone takes only its default, 100 (1055, "125 exceeds the allowed threshold for your plan",
+        kflare.dev, 2026-12-20).
+      mirage: Not editable on a Free zone (editable false, read live 2026-12-19).
+      orange_to_orange: >-
+        Refused on kflare.dev (1024, "It is not possible to change Orange To Orange settings for this zone",
+        2026-12-20).
+      origin_error_page_pass_thru: Not editable on a Free zone (editable false, read live 2026-12-19).
+      origin_h2_max_streams: >-
+        The OpenAPI spec names its value zones_cache-rules_origin_h2_max_streams_value, not zones_origin_h2_max_streams_value, which is where
+        kflare-gen finds a setting's value.
+      origin_max_http_version: >-
+        The OpenAPI spec names its value zones_cache-rules_origin_max_http_version_value, not zones_origin_max_http_version_value, which is where
+        kflare-gen finds a setting's value.
+      polish: Not editable on a Free zone (editable false, read live 2026-12-19).
+      prefetch_preload: Not editable on a Free zone (editable false, read live 2026-12-19).
+      proxy_read_timeout: Not editable on a Free zone (editable false, read live 2026-12-19).
+      redirects_for_ai_training: Not editable on a Free zone (editable false, read live 2026-12-19).
+      response_buffering: Not editable on a Free zone (editable false, read live 2026-12-19).
+      sha1_support: Cloudflare refuses to read it on a Free zone (1003, read live 2026-12-19).
+      sort_query_string_for_cache: Not editable on a Free zone (editable false, read live 2026-12-19).
+      ssl_recommender: Cloudflare refuses to read it on a Free zone (1003, read live 2026-12-19).
+      transformations: Not editable on a Free zone (editable false, read live 2026-12-19).
+      transformations_allowed_origins: Not editable on a Free zone (editable false, read live 2026-12-19).
+      true_client_ip_header: Not editable on a Free zone (editable false, read live 2026-12-19).
+      waf: >-
+        The legacy WAF, refused (1027, "WAF is deprecated for this zone, Managed Rulesets should be used instead",
+        kflare.dev, 2026-12-20). ManagedRuleset deploys the managed rulesets.
+      webmcp_mcp_url: >-
+        The OpenAPI spec kflare-gen reads (API_SCHEMAS_COMMIT) describes no value for it
+        (zones_webmcp_mcp_url_value).
+      webmcp_packs: >-
+        A comma-separated list of WebMCP tool-pack names, which neither the API description nor Cloudflare's docs list,
+        so no value could be verified.
+      webp: Not editable on a Free zone (editable false, read live 2026-12-19).
+
 # The kinds whose fields and calls stay hand-written (their <kind>_hooks.go) and on cloudflare-go v0.119, while the
 # shared CRUD reconciler runs them. A Worker's upload is a multipart request whose bindings v7 types as a union of 30
 # variants. A tunnel's configuration has no New or Delete. A zone's creation cannot be verified on the test account,

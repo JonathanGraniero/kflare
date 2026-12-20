@@ -61,6 +61,7 @@ Create an API token in the Cloudflare dashboard (**My Profile → API Tokens**, 
 | `ConfigurationRule` | Zone · Config Rules · Edit |
 | `OriginRule` | Zone · Origin Rules · Edit |
 | `ManagedTransform` | Zone · Managed Headers · Edit |
+| `ZoneSettings` | Zone · Zone Settings · Edit |
 | `IPList` | Account · Account Rule Lists · Edit |
 
 These are enough on their own: in October 2026 a token holding only them (with Zone · Zone · Read, and without Billing)
@@ -614,6 +615,7 @@ Every other kind references the account (or a resource that does). Examples are 
 | `ConfigurationRule` | Namespaced | `zoneRef` (same namespace) | [stricter settings for admin pages](../config/samples/cloudflare_v1alpha1_configurationrule.yaml) |
 | `OriginRule` | Namespaced | `zoneRef` (same namespace) | [API requests to port 8443](../config/samples/cloudflare_v1alpha1_originrule.yaml) |
 | `ManagedTransform` | Namespaced | `zoneRef` (same namespace); one per Cloudflare zone | [visitor location and security headers](../config/samples/cloudflare_v1alpha1_managedtransform.yaml) |
+| `ZoneSettings` | Namespaced | `zoneRef` (same namespace); one per Cloudflare zone | [strict SSL, HTTPS only, TLS 1.2 and HSTS](../config/samples/cloudflare_v1alpha1_zonesettings.yaml) |
 
 Every kind is in the `kflare` category, so one command lists everything kflare manages, the way `kubectl get all`
 lists a namespace's workloads. With `-n`, the list also holds the cluster's CloudflareAccounts:
@@ -707,6 +709,15 @@ Things to know before pointing kflare at existing infrastructure:
   configured outside kflare, so a ManagedTransform takes it over only with an adoption policy. Deleting it turns all of
   the zone's managed transforms off, unless it adopted them or the retain policy is set. Free zones have six
   transforms; `GET /zones/{zone_id}/managed_headers` lists those a zone has.
+- **Zone settings.** A `ZoneSettings` configures its zone's settings, a field each: the SSL/TLS encryption mode
+  (`ssl`), Always Use HTTPS, the minimum TLS version, HSTS (`securityHeader`), caching, security level and the rest
+  that a Free zone can edit. It writes only the settings it sets, and leaves the others as they are. One ZoneSettings
+  configures a zone, as with a ManagedTransform: another one reports `AlreadyConfigured`, and a zone where any setting
+  it sets holds another value than Cloudflare's default counts as configured outside kflare, taken over only with an
+  adoption policy. Deleting it writes each setting it sets back to Cloudflare's default, unless it adopted them or the
+  retain policy is set; for `ssl`, that hands the mode back to Automatic SSL/TLS (`ssl_automatic_mode: auto`), which
+  picks the mode again in its own time. Settings a Free zone cannot change (Polish, Mirage, HTTP/2, `flatten_all` and
+  others) are left out; docs/design-notes.md lists each with Cloudflare's answer.
 - **Immutable fields.** Names and references (`spec.name`, `accountRef`, `zoneRef`, DNS `type`, ...) cannot be
   changed. Create a new resource instead.
 
@@ -2015,7 +2026,7 @@ Order matters, because kflare's finalizers need the controller running to clean 
    bucket that still holds objects is not deleted: empty it, or annotate the R2Bucket `retain`.
 
    ```sh
-   kubectl delete zones.kflare.dev,dnsrecords.kflare.dev,workerroutes.kflare.dev,customhostnames.kflare.dev,wafcustomrules.kflare.dev,ratelimitrules.kflare.dev,managedrulesets.kflare.dev,transformrules.kflare.dev,redirectrules.kflare.dev,cacherules.kflare.dev,configurationrules.kflare.dev,originrules.kflare.dev,managedtransforms.kflare.dev,iplists.kflare.dev,tunnels.kflare.dev,tunnelconfigurations.kflare.dev,workerscripts.kflare.dev,kvnamespaces.kflare.dev,r2buckets.kflare.dev,d1databases.kflare.dev --all -A
+   kubectl delete zones.kflare.dev,dnsrecords.kflare.dev,workerroutes.kflare.dev,customhostnames.kflare.dev,wafcustomrules.kflare.dev,ratelimitrules.kflare.dev,managedrulesets.kflare.dev,transformrules.kflare.dev,redirectrules.kflare.dev,cacherules.kflare.dev,configurationrules.kflare.dev,originrules.kflare.dev,managedtransforms.kflare.dev,zonesettings.kflare.dev,iplists.kflare.dev,tunnels.kflare.dev,tunnelconfigurations.kflare.dev,workerscripts.kflare.dev,kvnamespaces.kflare.dev,r2buckets.kflare.dev,d1databases.kflare.dev --all -A
    kubectl delete cloudflareaccounts.kflare.dev --all
    ```
 

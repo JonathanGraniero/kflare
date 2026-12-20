@@ -66,7 +66,7 @@ func (f *paramField) pointer() bool {
 func (f *paramField) markers() []string {
 	switch n := f.node.(type) {
 	case *paramScalar:
-		return field{enum: n.enum, validation: n.validation}.markers()
+		return field{goType: n.goType, enum: n.enum, validation: n.validation}.markers()
 	case *paramList:
 		out := []string{"+listType=atomic"}
 		switch {
@@ -78,7 +78,7 @@ func (f *paramField) markers() []string {
 		out = append(out, itemBounds(n.minItems, n.maxItems)...)
 		if items, ok := n.items.(*paramScalar); ok {
 			// The validation of each item of a list of scalars.
-			for _, m := range (field{enum: items.enum, validation: items.validation}).markers() {
+			for _, m := range (field{goType: items.goType, enum: items.enum, validation: items.validation}).markers() {
 				out = append(out, strings.Replace(m, "+kubebuilder:validation:", "+kubebuilder:validation:items:", 1))
 			}
 		}

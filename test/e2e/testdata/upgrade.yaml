@@ -354,3 +354,14 @@ spec:
   managedResponseHeaders:
   - id: remove_x-powered-by_header
     enabled: true
+---
+apiVersion: kflare.dev/v1alpha1
+kind: ZoneSettings
+metadata:
+  name: zone-settings
+  namespace: {{ .Namespace }}
+spec:
+  zoneRef:
+    name: zone
+  alwaysUseHTTPS: "on"
+  minTLSVersion: "1.2"

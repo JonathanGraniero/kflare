@@ -184,6 +184,13 @@ annotations:
       kind: Zone
       name: zones.kflare.dev
       version: v1alpha1
+    - description: 'ZoneSettings configures a zone''s settings, each by its ID: the SSL/TLS
+        encryption mode, Always Use HTTPS, the minimum TLS version, HSTS, caching and
+        the zone''s other settings.'
+      displayName: ZoneSettings
+      kind: ZoneSettings
+      name: zonesettings.kflare.dev
+      version: v1alpha1
   artifacthub.io/crdsExamples: |
     - apiVersion: kflare.dev/v1alpha1
       kind: CacheRule
@@ -514,6 +521,21 @@ annotations:
           name: my-account
         name: example.com
         type: full
+    - apiVersion: kflare.dev/v1alpha1
+      kind: ZoneSettings
+      metadata:
+        name: example-zonesettings
+        namespace: default
+      spec:
+        alwaysUseHTTPS: "on"
+        minTLSVersion: "1.2"
+        securityHeader:
+          strictTransportSecurity:
+            enabled: true
+            maxAge: 31536000
+        ssl: strict
+        zoneRef:
+          name: example-zone
   artifacthub.io/images: |
     - image: ghcr.io/jonathangraniero/kflare:0.6.5
       name: kflare

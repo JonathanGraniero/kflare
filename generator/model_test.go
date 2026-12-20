@@ -569,3 +569,22 @@ func TestBuildKindRefusesAZonesKindWithoutAZone(t *testing.T) {
 		t.Errorf("buildKind of a header made a reference: err = %v", err)
 	}
 }
+
+// TestEnumMarkerQuotesValuesThatReadAsNumbers checks that a string field's
+// enum reaches the CRD as strings: controller-gen reads a bare 1.0 as the
+// number 1, which the API server then refuses "1.2" against.
+func TestEnumMarkerQuotesValuesThatReadAsNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		f    field
+		want string
+	}{
+		{field{goType: "string", enum: []string{"1.0", "1.1"}}, `+kubebuilder:validation:Enum="1.0";"1.1"`},
+		{field{goType: "*string", enum: []string{"off", "true"}}, `+kubebuilder:validation:Enum="off";"true"`},
+		{field{goType: "string", enum: []string{"off", "on"}}, "+kubebuilder:validation:Enum=off;on"},
+		{field{goType: "int64", enum: []string{"100", "125"}}, "+kubebuilder:validation:Enum=100;125"},
+	} {
+		if got := tc.f.markers(); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("markers of %+v = %q, want %q", tc.f, got, tc.want)
+		}
+	}
+}

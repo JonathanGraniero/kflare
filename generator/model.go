@@ -96,11 +96,30 @@ const (
 	typeBoolean = "boolean"
 )
 
+// enumMarkerValues returns an enum's values as an Enum marker takes them.
+// controller-gen reads a bare 1.0 as a number, so a string field's enum with
+// a value that reads as a number or a bool (min_tls_version's 1.0 to 1.3) has
+// every value quoted.
+func enumMarkerValues(values []string, isString bool) []string {
+	if !isString || !slices.ContainsFunc(values, func(v string) bool {
+		_, err := strconv.ParseFloat(v, 64)
+		return err == nil || v == "true" || v == "false"
+	}) {
+		return values
+	}
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = strconv.Quote(v)
+	}
+	return quoted
+}
+
 // markers returns a field's kubebuilder markers.
 func (f field) markers() []string {
 	var out []string
 	if len(f.enum) > 0 {
-		out = append(out, "+kubebuilder:validation:Enum="+strings.Join(f.enum, ";"))
+		out = append(out, "+kubebuilder:validation:Enum="+strings.Join(enumMarkerValues(f.enum,
+			strings.TrimPrefix(f.goType, "*") == typeString), ";"))
 	}
 	v := f.validation
 	if v.minLength != nil {
