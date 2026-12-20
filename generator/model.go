@@ -102,8 +102,9 @@ const (
 // every value quoted.
 func enumMarkerValues(values []string, isString bool) []string {
 	if !isString || !slices.ContainsFunc(values, func(v string) bool {
-		_, err := strconv.ParseFloat(v, 64)
-		return err == nil || v == "true" || v == "false"
+		_, notNumber := strconv.ParseFloat(v, 64)
+		_, notBool := strconv.ParseBool(v)
+		return notNumber == nil || notBool == nil
 	}) {
 		return values
 	}
