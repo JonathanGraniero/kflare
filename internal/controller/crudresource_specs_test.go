@@ -1422,6 +1422,45 @@ func describeCRUDHandOff[O conditionedObject, A any, R any, L any](e *crudSpecEn
 			Expect(getAt(elsewhere).GetLabels()).NotTo(HaveKey(k.claimLabel))
 		})
 
+		if !e.zoned {
+			It("deletes no "+k.noun+" another resource claims when a resource in another namespace, whose status "+
+				"records none, names it by its claim label", func() {
+				id := e.synced(nil)
+				elsewhere := types.NamespacedName{Name: otherKey.Name, Namespace: "claim-elsewhere"}
+				err := k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: elsewhere.Namespace}})
+				Expect(client.IgnoreAlreadyExists(err)).To(Succeed())
+				named := t.newResource(elsewhere, e.parentName)
+				named.SetFinalizers([]string{reconciler.Finalizer})
+				named.SetLabels(map[string]string{k.claimLabel: id})
+				Expect(k8sClient.Create(ctx, named)).To(Succeed())
+				DeferCleanup(forceDelete, ctx, client.Object(k.newObject()), elsewhere)
+				recorder := events.NewFakeRecorder(10)
+				SetEventRecorder(recorder)
+				DeferCleanup(func() { SetEventRecorder(nil) })
+
+				Expect(k8sClient.Delete(ctx, getAt(elsewhere))).To(Succeed())
+				reconcileAt(elsewhere)
+				Expect(gone(elsewhere)).To(BeTrue(), "its deletion goes through")
+				Expect(e.store.objects).To(HaveKey(id), "the object of the resource that claims it stays")
+				Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning "+k.conflictReason),
+					ContainSubstring(key.String()))))
+				Expect(getAt(key).GetLabels()).To(HaveKeyWithValue(k.claimLabel, id))
+			})
+
+			It("deletes its "+k.noun+", which its status records, though a resource in another namespace names it by "+
+				"its claim label", func() {
+				id := e.synced(nil)
+				elsewhere := types.NamespacedName{Name: otherKey.Name, Namespace: "claim-elsewhere"}
+				err := k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: elsewhere.Namespace}})
+				Expect(client.IgnoreAlreadyExists(err)).To(Succeed())
+				named := t.newResource(elsewhere, e.parentName)
+				named.SetLabels(map[string]string{k.claimLabel: id})
+				Expect(k8sClient.Create(ctx, named)).To(Succeed())
+				DeferCleanup(forceDelete, ctx, client.Object(k.newObject()), elsewhere)
+				expectDeleted(id)
+			})
+		}
+
 		It("creates its "+k.noun+" at once when the resource in another namespace that managed one with its "+
 			t.keyField+" is deleted, which it watches", func() {
 			e.synced(nil)
@@ -1549,6 +1588,97 @@ func describeCRUDHandOff[O conditionedObject, A any, R any, L any](e *crudSpecEn
 			}
 			Expect(getAt(otherKey).GetLabels()).NotTo(HaveKey(k.claimLabel))
 		})
+	})
+}
+
+// describeCRUDClaimLabel runs the specs of a deletion whose object only the
+// resource's claim label names, which whoever may edit the resource may write
+// (#232): the object goes only if it is the one the spec describes.
+func describeCRUDClaimLabel[O conditionedObject, A any, R any, L any](e *crudSpecEnv[O, A, R, L]) {
+	t, k, ctx, ns := e.t, e.t.kind, e.ctx, crudSpecNamespace
+	key, accountName, parentName, parentID := e.key, e.accountName, e.parentName, e.parentID
+	byKey := k.list == nil && k.listAll == nil
+
+	// deleteWithoutStatus deletes the resource whose status records nothing,
+	// and returns the Events of the deletion.
+	deleteWithoutStatus := func() *events.FakeRecorder {
+		Expect(k8sClient.Status().Update(ctx, clearedStatus(k, e.get()))).To(Succeed())
+		recorder := events.NewFakeRecorder(10)
+		SetEventRecorder(recorder)
+		DeferCleanup(func() { SetEventRecorder(nil) })
+		Expect(k8sClient.Delete(ctx, e.get())).To(Succeed())
+		return recorder
+	}
+	expectGone := func() {
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, k.newObject()))).To(BeTrue())
+	}
+
+	Describe("deletion by its claim label alone", func() {
+		It("keeps a "+k.noun+" of another "+t.keyField+" that only its claim label names, which no resource "+
+			"claims, with a Warning Event", func() {
+			e.createParent(true)
+			obj := t.newResource(key, parentName)
+			victim := e.seed("victim", "victim-"+k.key(obj))
+			before := e.store.objects[victim]
+			obj.SetLabels(map[string]string{k.claimLabel: victim})
+			obj.SetFinalizers([]string{reconciler.Finalizer})
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			recorder := deleteWithoutStatus()
+			_, err := e.reconcileIt()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(e.store.writes).To(BeZero(), "a claim label deleted an object the spec does not describe")
+			Expect(e.store.objects[victim]).To(Equal(before))
+			expectGone()
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning "+k.conflictReason),
+				ContainSubstring(fmt.Sprintf("%s %s, which only the claim label of this %s names", k.noun, victim,
+					k.name)), ContainSubstring("stays in Cloudflare"))))
+		})
+
+		for _, ref := range t.references {
+			if ref.name == "" {
+				continue
+			}
+			It("keeps the "+k.noun+" its claim names when its "+ref.kind+" is gone, with a Warning Event", func() {
+				id := e.synced(nil)
+				referenced, _ := crudReferencedKinds[ref.kind](types.NamespacedName{Name: ref.name, Namespace: ns},
+					accountName)
+				forceDelete(ctx, referenced, client.ObjectKeyFromObject(referenced))
+				recorder := deleteWithoutStatus()
+				_, err := e.reconcileIt()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(e.store.objects).To(HaveKey(id), "without its "+ref.kind+", the spec describes no object")
+				expectGone()
+				Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning "+ref.kind+"NotFound"),
+					ContainSubstring("stays in Cloudflare"))))
+			})
+		}
+
+		It("keeps the finalizer when finding the "+k.noun+" its claim names fails, so deletion is retried", func() {
+			e.synced(nil)
+			if byKey {
+				e.store.getErr = errors.New("unavailable")
+			} else {
+				e.store.listErr = errors.New("unavailable")
+			}
+			deleteWithoutStatus()
+			_, err := e.reconcileIt()
+			Expect(err).To(MatchError("unavailable"))
+			Expect(e.get().GetFinalizers()).To(ContainElement(reconciler.Finalizer))
+			Expect(e.store.objects).To(HaveLen(1))
+		})
+
+		if !byKey {
+			It("finishes when the list that finds the "+k.noun+" its claim names reports its "+e.cloudflareParent+
+				" gone", func() {
+				e.synced(nil)
+				e.store.listErr = fakeCRUDNotFound(http.MethodGet, parentID, "")
+				deleteWithoutStatus()
+				_, err := e.reconcileIt()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(e.store.objects).To(HaveLen(1), "a list that found nothing deletes nothing")
+				expectGone()
+			})
+		}
 	})
 }
 
@@ -2246,6 +2376,7 @@ func describeCRUDKind[O conditionedObject, A any, R any, L any](t crudKindSpecs[
 		describeCRUDReferences(e)
 		describeCRUDAtOnce(e)
 		describeCRUDHandOff(e)
+		describeCRUDClaimLabel(e)
 
 		Describe("Reconcile", func() {
 			It("returns no error when the resource does not exist", func() {

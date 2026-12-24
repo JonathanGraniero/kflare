@@ -715,4 +715,47 @@ func describeCRUDSharedZone[O conditionedObject, A any, R any, L any](e *crudSpe
 			Expect(err.Error()).To(ContainSubstring("spec.zoneRef.namespace"))
 		})
 	})
+
+	// In its Zone's own namespace, kflare reads no hostname of the object a claim label names, as it does for a
+	// resource in another namespace: whoever may edit the resource may point it at any object of the zone. The
+	// object goes only if it is the one the spec describes, by a key that holds the hostname (#232).
+	Describe("a Zone in its own namespace", func() {
+		It("leaves a "+k.noun+" of another hostname that only its claim label names, which no resource claims",
+			func() {
+				e.createParent(true)
+				victim := e.seed("victim", victimKey)
+				before := e.store.objects[victim]
+				obj := t.newResource(key, e.zoneName)
+				obj.SetLabels(map[string]string{k.claimLabel: victim})
+				obj.SetFinalizers([]string{reconciler.Finalizer})
+				Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, e.get())).To(Succeed())
+				_, err := e.reconcileIt()
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(e.store.objects[victim]).To(Equal(before), "the claim label reached another hostname's object")
+				expectGone()
+			})
+
+		It("leaves a "+k.noun+" of another hostname that its claim label names, once its status records its own",
+			func() {
+				id := e.synced(nil)
+				victim := e.seed("victim", victimKey)
+				before := e.store.objects[victim]
+				obj := e.get()
+				obj.SetLabels(map[string]string{k.claimLabel: victim})
+				Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+				_, err := e.reconcileIt()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(e.get().GetLabels()).To(HaveKeyWithValue(k.claimLabel, id), "the claim goes back to its own")
+
+				By("deleting its own " + k.noun)
+				Expect(k8sClient.Delete(ctx, e.get())).To(Succeed())
+				_, err = e.reconcileIt()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(e.store.objects).NotTo(HaveKey(id))
+				Expect(e.store.objects[victim]).To(Equal(before))
+				expectGone()
+			})
+	})
 }

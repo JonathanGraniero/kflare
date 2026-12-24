@@ -62,6 +62,17 @@ does. Two things follow from the Zone being the grant:
   does not allow. An object a resource finds, adopts or creates is found by its spec's hostname, which the Zone
   already allowed
 
+The same goes for any resource being deleted that does not claim, in both its status and its claim label, the object
+it would delete: a reconcile that failed before it wrote status leaves the object in the claim label alone, and so may
+a person. kflare deletes that object only when no other resource claims it, and otherwise leaves it with a Warning
+Event of the kind's conflict reason, so that someone who may edit resources in one namespace cannot have kflare delete
+an object a resource elsewhere manages. When only the claim label names it, the object must also be the one the spec
+describes: the one the resource finds by its key (a record's name, type and content, a KV namespace's title, a route's
+pattern), as a resource that claims and adopts nothing would. Any other is left the same way, in the Zone's own
+namespace too, and for the account's kinds, which have no hostname: nothing in a cluster claims the objects of another
+cluster that shares its zone or account. So is the object of a resource whose spec cannot be resolved, because a
+resource it references is gone or not ready, with that reference's reason.
+
 Such a resource follows its Zone, in whichever namespace, and its own namespace's labels through watches. A Zone being
 deleted waits for the resources in other namespaces that it allows, as for those in its own; one it does not allow has
 no call to make through it, and does not hold it back, which any namespace could otherwise do to any Zone.
@@ -78,6 +89,14 @@ of every installation that uses the Secret. A reference to a resource the select
 hold, is told from a missing one by a read past the cache (`getReference`). Either way the resource reports
 `NotWatched`, and kflare makes no Cloudflare call for it. The scope reaches every reconcile and watch handler through
 their context, which derives from the manager's base context.
+
+A WorkerScript's secret binding never reads a `CloudflareAccount`'s token Secret. A Worker's code can return what it
+binds, so the binding would hand the API token to whoever may apply a WorkerScript in the Secret's namespace, with no
+permission to read the Secret. `bindingSecret` refuses it with reason `BindingSecretNotAllowed`, and nothing is
+uploaded: before the read, a Secret that any account names (`isTokenSecret`: its `spec.tokenSecretRef`, or
+`status.protectedTokenSecret` while it still protects one it named before), and after it, one that still carries
+`kflare.dev/token-protection`, which an account that is gone or out of reach left on a Secret that may still hold a
+token. Should the accounts not be listed, the binding is refused and asked for again after a minute.
 
 Each controller declares a narrow interface over the Cloudflare SDK (for example `DNSRecordAPI`) holding only the calls it
 makes. The production client (`pkg/cloudflare.Client`) embeds cloudflare-go v0 and satisfies all of them, except those of
@@ -266,7 +285,8 @@ A reconcile that created an object but failed before recording it must still kno
 `AlreadyExists`. So just before the create call, kflare records the object's key in the `kflare.dev/creating`
 annotation, and an object found with that key is the resource's own. The annotation goes once the resource records the
 object: with its claim label, in the same patch (see below), or, for kinds without one, on the next reconcile that
-finds the object by the ID in status. An object a resource's claim label names is its own too.
+finds the object by the ID in status. An object a resource finds by its key is its own too when its claim label names
+it. The label alone picks no object, a DNS record of the set included, as whoever may edit the resource may write it.
 
 A reconcile reads its resource from the manager's cache, which can lag behind what the previous reconcile wrote: that
 reconcile's own writes (the `creating` annotation, the claim) queue the next one, and its status may reach the cache
@@ -710,6 +730,10 @@ either way, an adopted one included.
 Before any of that, a resource whose object another resource in its namespace describes hands the object to that
 one, whatever the policy: a renamed resource's object is neither deleted nor left without an owner (see
 [Renaming a resource](#renaming-a-resource)).
+
+A resource whose status records no object, because a reconcile failed before it wrote status, deletes the object its
+claim label names only if no other resource claims it and it is the one the spec describes. Otherwise the object stays,
+with a Warning Event (see [Resource model](#resource-model)).
 
 ```yaml
 metadata:

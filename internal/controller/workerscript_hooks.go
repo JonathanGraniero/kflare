@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -398,15 +399,41 @@ func boundR2Buckets(ws *cloudflarev1alpha1.WorkerScript) []string {
 
 // bindingSecret returns the value of a secret binding and a version string
 // (UID, resourceVersion and key) that changes whenever the value can.
+//
+// It refuses a CloudflareAccount's token Secret, before reading it: whoever
+// writes a Worker's code can have it hand out what it binds, and the right to
+// apply a WorkerScript is not the right to read the account's API token. A
+// Secret no account names anymore is refused while it keeps the finalizer of
+// one that did, since it may still hold a token.
 func bindingSecret(ctx context.Context, c client.Client, namespace string,
 	b cloudflarev1alpha1.WorkerBinding) (string, string, *conditionError) {
 	ref := b.SecretKeyRef
+	tokenSecret := &conditionError{
+		Reason: "BindingSecretNotAllowed",
+		Message: fmt.Sprintf("Secret %s/%s for binding %q holds a CloudflareAccount's API token, which a Worker may "+
+			"not bind: keep the binding's value in a Secret of its own", namespace, ref.Name, b.Name),
+	}
+	named, err := isTokenSecret(ctx, c, corev1.SecretReference{Name: ref.Name, Namespace: namespace})
+	if err != nil {
+		return "", "", &conditionError{
+			Reason: tokenSecret.Reason,
+			Message: fmt.Sprintf("Cannot tell whether Secret %s/%s for binding %q holds a CloudflareAccount's API "+
+				"token: %v", namespace, ref.Name, b.Name, err),
+			retry: true,
+		}
+	}
+	if named {
+		return "", "", tokenSecret
+	}
 	secret := &corev1.Secret{}
 	if err := c.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: namespace}, secret); err != nil {
 		return "", "", &conditionError{
 			Reason:  "BindingSecretNotFound",
 			Message: fmt.Sprintf("Secret %s/%s for binding %q not found: %v", namespace, ref.Name, b.Name, err),
 		}
+	}
+	if controllerutil.ContainsFinalizer(secret, tokenSecretFinalizer) {
+		return "", "", tokenSecret
 	}
 	value, ok := secret.Data[ref.Key]
 	if !ok || len(value) == 0 {
