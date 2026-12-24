@@ -72,6 +72,9 @@ var coreResources = map[groupResource]bool{
 	// The Events of a cluster-scoped object, a CloudflareAccount's, go to the
 	// default namespace, which a scoped installation need not watch.
 	{"events.k8s.io", "events"}: true,
+	// Installations publish their scopes on their leader election Leases, in
+	// their release namespaces, and each reads every other's.
+	{"coordination.k8s.io", "leases"}: true,
 }
 
 func main() {

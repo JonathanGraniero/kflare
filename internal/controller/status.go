@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -220,7 +221,7 @@ func recordReadyChange(obj conditionedObject, status metav1.ConditionStatus, rea
 
 // recordWarning records a Warning Event about what action on obj left undone,
 // which obj's Ready condition does not show.
-func recordWarning(obj conditionedObject, reason, action, message string) {
+func recordWarning(obj runtime.Object, reason, action, message string) {
 	recordEvent(obj, corev1.EventTypeWarning, reason, action, message)
 }
 
@@ -231,7 +232,7 @@ func recordNormal(obj conditionedObject, reason, action, message string) {
 }
 
 // recordEvent records an Event on obj, once SetEventRecorder has been called.
-func recordEvent(obj conditionedObject, eventType, reason, action, message string) {
+func recordEvent(obj runtime.Object, eventType, reason, action, message string) {
 	if recorder := readyEvents.Load(); recorder != nil && *recorder != nil {
 		(*recorder).Eventf(obj, nil, eventType, reason, action, "%s", eventNote(message))
 	}

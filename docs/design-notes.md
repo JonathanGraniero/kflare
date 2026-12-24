@@ -1936,8 +1936,22 @@ environment in a shared cluster:
   another cluster's, or one a deletion with the retain policy kept. An Event, not a Ready reason: the resource's own
   rule is synced, and the health checks should not report it Degraded for rules that are not its own. Every
   installation records it, scoped or not, as a phase can hold another cluster's rules too
-- **Overlapping scopes are not detected.** An installation cannot see another's scope, and a check through a shared
-  object would need an API change; the deploy guide says that scopes must not overlap
+- **Overlapping scopes are warned of, through the Leases** (#189, 2026-12-24). Each installation's leader publishes
+  its scope on its leader election Lease, a label to list them by and the two flags' values as annotations, and
+  compares the others' with its own once it leads and every minute; a standby compares its own Lease's. A Lease rather
+  than a ConfigMap, the issue's other option: the scope then sits on the object that names the installation's leader,
+  which also catches two releases given one `leaderElectionID` (a standby whose holder published another scope), and
+  reading Leases across the cluster is a far smaller grant than reading ConfigMaps. Read past the cache, with the
+  label as a server-side filter, so that no informer watches every node's Lease. Warn, not refuse, as the issue
+  proposed: refusing needs a rule for which installation wins, and an overlap during a move may be deliberate. A
+  Warning Event on the installation's own Lease and `kflare_conflicting_installations` (no label: a Lease's name is a
+  resource's name), each conflict reported once while it lasts. The comparison is exact rather than limited to equal
+  selectors: a label requirement names one key, so a set of labels that both selectors match exists when each key's
+  requirements together admit a value, and only a few values need trying (those named, the integers next to the ones
+  that are integers, the label missing, a value none names). Left out: a Lease nobody holds or that ran out, such as
+  an old pod's after a scope change renames the Lease, and every installation without leader election or of an
+  earlier release, which publishes nothing. A standby's first check waits a minute, so a rolling update's new pod,
+  waiting on the old pod's Lease with a changed scope, does not warn
 
 Checked on 2026-11-09:
 
@@ -1965,6 +1979,20 @@ Checked on 2026-11-09:
   with the dev token, its token Secret protected; a resource in team A naming team B's account reported `NotWatched`,
   and paused resources `Paused`. Deleting everything went through the controllers; the cluster was left as found. No
   Cloudflare object was created: the run's only calls were the accounts' validations
+
+Checked on 2026-12-24 (#189, after #208's cases 1, 2, 4 and 5):
+
+- envtest, managers running as users that hold only the chart's rules and its leader election Role: two installations
+  whose selectors overlap (`team=a`, `tier=web`) each record `OverlappingInstallation` once, naming the other, and two
+  with disjoint selectors record none and publish their scopes; a second release with the first's `leaderElectionID`
+  waits as a standby, touches nothing, and records `SharedLeaderElection` (case 6); a namespace that loses the label a
+  Zone's `allowedReferences` selects turns the first installation's record `ZoneReferenceNotAllowed`, its deletion
+  leaves the record with a Warning Event, and the other installation's resource in that namespace keeps its
+  resourceVersion and makes no call (case 3). `InstallationCheck`'s own specs cover released, expired and unreadable
+  Leases, a standby beside a replica of its release and one beside an earlier release, and `WatchScope.overlaps` a
+  table of namespaces and selectors. Passed on envtest 1.34.1 and 1.37.0
+- `hack/mutate.sh`: 39 of 39 mutations caught, of `InstallationCheck`, `held`, `publishedBy`, `WatchScope.overlaps`,
+  `selectorsOverlap` and `scopeAnnotations`
 
 ## API token checks
 

@@ -14,6 +14,15 @@ remove it. Releases up to v0.4.2 describe their breaking changes in their openin
 
 ### Added
 
+- kflare warns when two installations' scopes overlap
+  ([#189](https://github.com/JonathanGraniero/kflare/issues/189)). With leader election on, the chart's default, each
+  installation publishes its `watchNamespaces` and `watchSelector` on its leader election Lease, and checks the
+  others' every minute. One whose scope overlaps another's, so that both would reconcile a resource, logs an error,
+  records a Warning Event with reason `OverlappingInstallation` on its Lease and counts it in the new metric
+  `kflare_conflicting_installations`. A standby waiting on a Lease that an installation with another scope holds, as
+  two releases given one `leaderElectionID` do, warns the same way with reason `SharedLeaderElection`. Nothing is
+  refused. The controller's ClusterRole may now read Leases across the cluster, for the other installations' scopes
+  (see [Several installations in one cluster](docs/deploy.md#several-installations-in-one-cluster)).
 - A `WorkerScript` binds an R2 bucket in any jurisdiction: an `r2BucketRef` that names an `R2Bucket` in `eu`, `us`,
   `fedramp` or `fedramp-high` uploads with it, where it reported `R2BucketJurisdictionUnsupported`
   ([#134](https://github.com/JonathanGraniero/kflare/issues/134)). The reason is gone, and so is its line in the Argo

@@ -132,7 +132,7 @@ rbac:
   # ConfigMaps and kflare's namespaced kinds with a Role and a RoleBinding in
   # each of those namespaces, which must exist before the chart is installed,
   # and keep its ClusterRole to what is cluster-wide: CloudflareAccounts,
-  # reading Namespaces, Events and the metrics reviews. false grants
+  # reading Namespaces and Leases, Events and the metrics reviews. false grants
   # everything with the ClusterRole, as without watchNamespaces.
   namespaced: true
   # -- Grant the controller its permissions on Secrets in every namespace,

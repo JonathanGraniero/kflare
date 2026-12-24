@@ -219,9 +219,9 @@ func TestSplit(t *testing.T) {
 		err:   `resource "secrets" of API group "kflare.dev"`,
 	}, {
 		name: "a resource of another group",
-		rules: []rbacv1.PolicyRule{{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
+		rules: []rbacv1.PolicyRule{{APIGroups: []string{"apps"}, Resources: []string{"deployments"},
 			Verbs: verbs}},
-		err: `resource "leases" of API group "coordination.k8s.io" is neither a kflare kind nor in`,
+		err: `resource "deployments" of API group "apps" is neither a kflare kind nor in`,
 	}, {
 		name:  "resource names",
 		rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"x"}}},

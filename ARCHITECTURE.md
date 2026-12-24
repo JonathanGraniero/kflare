@@ -106,6 +106,19 @@ that used Secrets everywhere most likely left out, rather than another installat
 Secret it may not use alone. Without the flag, as with the chart's `rbac.clusterWideSecrets` or `watchNamespaces`, the
 installation uses Secrets wherever it watches.
 
+Installations whose scopes overlap are told of it, as far as each publishes its scope
+(`internal/controller/installations.go`). With leader election, the leader writes its scope onto its Lease, as the label
+`kflare.dev/watch-scope` and the flags' values in the annotations `kflare.dev/watch-namespaces` and
+`kflare.dev/watch-selector`, and lists the Leases carrying that label, past the cache, once it leads and every minute.
+For each held Lease whose scope overlaps its own (`WatchScope.overlaps`: a namespace in common, and some set of labels
+that both selectors match, checked key by key against the values the requirements name, the integers next to them, an
+absent label and a value none names), it records a Warning Event, `OverlappingInstallation`, on its own Lease, once
+while the overlap lasts, and `kflare_conflicting_installations` counts them. A standby reads its own Lease instead,
+and reports one held by an installation that published another scope, which shares its leader election ID, with
+`SharedLeaderElection`. A Lease that nobody holds or renewed in time is left out, so an old pod's Lease after a scope
+change does not count. Nothing is refused: neither installation can decide which would win, and an overlap during a
+move may be deliberate.
+
 A WorkerScript's secret binding never reads a `CloudflareAccount`'s token Secret. A Worker's code can return what it
 binds, so the binding would hand the API token to whoever may apply a WorkerScript in the Secret's namespace, with no
 permission to read the Secret. `bindingSecret` refuses it with reason `BindingSecretNotAllowed`, and nothing is
@@ -854,6 +867,9 @@ but a CloudflareAccount's (`account`): accounts are few, and an alert on a rate 
   `status.tokenExpiresAt` of the cache's CloudflareAccounts, on the leader alone, and before the kinds are counted, so
   that a kind whose cache is late cannot use up the time an alert on a token depends on. An account outside the
   installation's scope, or whose token never expires, has no series.
+- **Installations.** `kflare_conflicting_installations` is set at each check of the scopes other installations
+  publish on their Leases (see [Resource model](#resource-model)), on every pod: a standby's counts a Lease held with
+  another scope, the leader's the installations whose scope overlaps its own.
 
 ## Deletion
 
@@ -993,5 +1009,5 @@ a token Secret in a namespace where the installation may no longer use Secrets, 
   resource still never takes over what another installation created: it reports `AlreadyExists`, naming the
   `CloudflareAccount` the other may use. With the annotation, though, two installations can each manage one object or
   one zone's settings, and each orders only its own rules in a phase, with a Warning Event (`OtherKflareRules`) where
-  their rules share one. Overlapping scopes are not detected: both installations reconcile what both select, which
-  through one Cloudflare account still makes one object.
+  their rules share one. Overlapping scopes are warned of, not refused (see [Resource model](#resource-model)): both
+  installations reconcile what both select, which through one Cloudflare account still makes one object.
