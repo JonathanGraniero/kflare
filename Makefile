@@ -195,6 +195,14 @@ helm: manifests ## Regenerate the chart's CRDs and RBAC rules from config/, and 
 	go run ./hack/chartrbac
 	go run ./hack/chartannotations
 
+# hack/releaseprep moves CHANGELOG.md's Unreleased into VERSION's section and sets the chart's version, the README's
+# quickstart and the bug report's placeholder to it, refusing a VERSION that docs/versioning.md does not give the
+# release. It edits files only: review the diff and open the release pull request yourself.
+.PHONY: release-prep
+release-prep: ## Prepare the release of VERSION (X.Y.Z) in the working tree, as a release pull request does.
+	go run ./hack/releaseprep -version "$(VERSION)"
+	$(MAKE) helm
+
 .PHONY: helm-lint
 helm-lint: helm ## Lint the chart and render it with default and non-default values.
 	@set -e; for v in $(HELM_KUBE_VERSIONS); do \

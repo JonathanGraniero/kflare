@@ -99,11 +99,12 @@ With:
 ├── generator/             # kflare-gen: generator.yaml, SDK and OpenAPI readers, emitters (make codegen);
 │                          #   its CLAUDE.md holds the generator's design
 ├── hack/                  # sync-helm-chart.sh, chartannotations (Artifact Hub annotations), releasenotes (a
-│                          #   GitHub release's notes), crdcompat (breaking CRD changes since the last release),
-│                          #   supportedreleases (the releases that get fixes, for the release scan), chartrbac
-│                          #   (the chart's rules for a scoped installation), sizing (CPU and memory), resync (a
-│                          #   full resync's time, by reconciles at once), mutate.sh (mutations), e2e-live.sh
-│                          #   (live e2e), license header
+│                          #   GitHub release's notes), releaseprep (make release-prep's edits, and the entries
+│                          #   that wait too long for a release), crdcompat (breaking CRD changes since the last
+│                          #   release), supportedreleases (the releases that get fixes, for the release scan),
+│                          #   chartrbac (the chart's rules for a scoped installation), sizing (CPU and memory),
+│                          #   resync (a full resync's time, by reconciles at once), mutate.sh (mutations),
+│                          #   e2e-live.sh (live e2e), license header
 ├── docs/deploy.md         # Deploy guide (Helm install, accounts, upgrade, uninstall, troubleshooting)
 ├── docs/design-notes.md   # What was decided and verified live, per phase and kind
 ├── ARCHITECTURE.md        # How the controllers behave: drift, adoption, errors, deletion, known limitations

@@ -1,0 +1,70 @@
+name: Unreleased is waiting
+
+# Keeps one issue open while CHANGELOG.md's Unreleased holds an entry that has
+# waited too long for a release: more than 7 days under Security, more than 14
+# under any other heading (hack/releaseprep -waiting, which dates each entry
+# by git blame). It opens the issue, edits it each week while an entry waits,
+# and closes it once none does, as after a release.
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two runs at once could each open the issue.
+concurrency:
+  group: unreleased-waiting
+
+defaults:
+  run:
+    # -e and -o pipefail.
+    shell: bash
+
+jobs:
+  waiting:
+    name: Check Unreleased's entries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Opens, edits and closes the issue.
+      issues: write
+    env:
+      GOTOOLCHAIN: local
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # git blame needs the whole history to date a line.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: Open, edit or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Unreleased is waiting
+        run: |
+          go run ./hack/releaseprep -waiting > "$RUNNER_TEMP/body.md"
+          # The open issue this workflow keeps, by its exact title.
+          number="$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
+            --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')"
+          if [ -s "$RUNNER_TEMP/body.md" ]; then
+            if [ -n "$number" ]; then
+              gh issue edit "$number" --body-file "$RUNNER_TEMP/body.md"
+            else
+              gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+            fi
+          elif [ -n "$number" ]; then
+            gh issue close "$number" --comment "No entry of CHANGELOG.md's Unreleased waits too long any more."
+          else
+            echo "No entry of CHANGELOG.md's Unreleased waits too long."
+          fi

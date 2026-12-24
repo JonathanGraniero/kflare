@@ -138,6 +138,7 @@ func TestReleaseNotes(t *testing.T) {
 		{"## v1.2.0\n\n## v1.1.0\n\n- Older\n", "1.2.0", "v1.2.0's section is empty"},
 		{"## v1.2.0\n\n\n", "1.2.0", "v1.2.0's section is empty"},
 		{"## v1.2.0\n\n- [a](http://[::1]:namedport)\n", "1.2.0", "invalid port"},
+		{"## v1.2.0\n\nTODO(release-prep): what the release does.\n", "1.2.0", "still has TODO(release-prep) marks"},
 	} {
 		got, err := releaseNotes(tc.changelog, tc.version, "https://github.com/o/r")
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
