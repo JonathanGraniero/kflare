@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -20,6 +21,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -48,6 +50,15 @@ var (
 // --leader-election-id held, so that upgrading an installation that keeps it
 // never runs two leaders at once.
 const defaultLeaderElectionID = "a634e97e.kflare.dev"
+
+// serviceAccountNamespaceFile holds the namespace of the pod's
+// ServiceAccount, which is the manager's.
+const serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// installationCheckInterval is how often an installation checks the scopes
+// other installations publish on their Leases: long enough that a rolling
+// update's new pod, waiting on the Lease its old pod holds, does not warn.
+const installationCheckInterval = time.Minute
 
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -175,6 +186,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The Lease leader election holds, in the manager's namespace, on which
+	// the installation publishes its scope: controller-runtime reads the
+	// namespace from the same file.
+	var lease types.NamespacedName
+	if enableLeaderElection {
+		namespace, err := os.ReadFile(serviceAccountNamespaceFile)
+		exitOnError(err, "unable to read the namespace for leader election")
+		lease = types.NamespacedName{Namespace: strings.TrimSpace(string(namespace)), Name: leaderElectionID}
+	}
+
 	restConfig := ctrl.GetConfigOrDie()
 	// The scope reads past the manager's cache, which holds only what the
 	// installation manages, to tell a reference outside it from a missing one.
@@ -246,8 +267,9 @@ func main() {
 			ReconciliationTimeout:   reconcileTimeout,
 			MaxConcurrentReconciles: maxConcurrentReconciles,
 		},
-		LeaderElection:   enableLeaderElection,
-		LeaderElectionID: leaderElectionID,
+		LeaderElection:          enableLeaderElection,
+		LeaderElectionID:        leaderElectionID,
+		LeaderElectionNamespace: lease.Namespace,
 	})
 	exitOnError(err, "unable to start manager")
 	controller.SetEventRecorder(mgr.GetEventRecorder("kflare"))
@@ -263,6 +285,12 @@ func main() {
 	//+kubebuilder:scaffold:builder
 
 	exitOnError(controller.SetupMetrics(mgr, scope), "unable to set up metrics")
+	if enableLeaderElection {
+		// Publishes the scope on the Lease, and warns of another installation
+		// whose scope overlaps it, or that holds the Lease with another scope.
+		exitOnError(mgr.Add(&controller.InstallationCheck{Client: apiReader, Scope: scope, Lease: lease,
+			Interval: installationCheckInterval, Elected: mgr.Elected()}), "unable to set up the installation check")
+	}
 
 	exitOnError(mgr.AddHealthzCheck("healthz", healthz.Ping), "unable to set up health check")
 	exitOnError(mgr.AddReadyzCheck("readyz", healthz.Ping), "unable to set up ready check")

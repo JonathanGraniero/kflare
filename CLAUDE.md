@@ -751,8 +751,15 @@ pick an installation's resources, and the namespaced RBAC comes with the namespa
 - [x] Where installations meet (the user's request on 2026-11-09, after the review): `AlreadyExists` names the
   accounts for the same Cloudflare account through which another installation may manage the object
   (`accountsElsewhere`), and a rule resource records a Warning Event, `OtherKflareRules`, when its phase holds rules
-  kflare wrote for resources its installation does not manage. Overlapping scopes stay undetected. Checked: the
-  shared specs, two managers holding only the chart's rules, 31 of 31 mutations; CI passed on #162's `000c16d`
+  kflare wrote for resources its installation does not manage. Overlapping scopes stayed undetected until #189.
+  Checked: the shared specs, two managers holding only the chart's rules, 31 of 31 mutations; CI passed on #162's
+  `000c16d`
+- [x] Overlapping installations (#189, `feat/overlap-189`, 2026-12-24, after #208 took cases 1, 2, 4 and 5): specs for
+  a namespace relabelled out of a Zone's `allowedReferences` with two installations (case 3) and two releases sharing
+  a `leaderElectionID` (case 6), and the warning: `InstallationCheck` (`installations.go`) publishes the scope on the
+  leader election Lease and records `OverlappingInstallation` or `SharedLeaderElection` with
+  `kflare_conflicting_installations`; `WatchScope.overlaps` compares scopes exactly. The ClusterRole reads Leases
+  (`hack/chartrbac`). Left: case 5's spec for the kinds of a zone, across two `Zone`s for one Cloudflare zone
 - Left: the merge. A Reconciler error seen on kind, `not found` on an account being deleted, is `RemoveFinalizer` on
   a stale cached copy, a path unchanged since main (`pkg/reconciler`), retried and harmless
 

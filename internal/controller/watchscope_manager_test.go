@@ -11,15 +11,19 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/cloudflare/cloudflare-go/v7/accounts"
+	"github.com/cloudflare/cloudflare-go/v7/dns"
 	"github.com/cloudflare/cloudflare-go/v7/kv"
 	"github.com/cloudflare/cloudflare-go/v7/option"
 	"github.com/cloudflare/cloudflare-go/v7/packages/pagination"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -82,14 +86,24 @@ func (l lockedKVNamespaceAPI) Delete(ctx context.Context, id string, params kv.N
 }
 
 // scopedKV is the KV namespaces of the Cloudflare accounts one installation's
-// manager calls.
+// manager calls, and the DNS records of their zones.
 type scopedKV struct {
 	mu    sync.Mutex
 	store *fakeCRUDStore[kv.Namespace]
+	// records answers one call at a time on its own.
+	records *fakeCRUDStore[dns.RecordResponse]
 }
 
 func newScopedKV() *scopedKV {
-	return &scopedKV{store: newFakeCRUDStore[kv.Namespace](kvNamespaceListPageSize, "")}
+	return &scopedKV{store: newFakeCRUDStore[kv.Namespace](kvNamespaceListPageSize, ""),
+		records: newFakeCRUDStore[dns.RecordResponse](dnsRecordListPageSize, "")}
+}
+
+// dnsRecords returns how many DNS records the zones hold.
+func (s *scopedKV) dnsRecords() int {
+	s.records.mu.Lock()
+	defer s.records.mu.Unlock()
+	return len(s.records.objects)
 }
 
 func (s *scopedKV) api(string) (KVNamespaceAPI, error) {
@@ -111,8 +125,8 @@ func (s *scopedKV) objects() int {
 }
 
 // setupInstallation registers the controllers of an installation the specs
-// run: CloudflareAccount, whose fake validates every account as name;
-// KVNamespace, on kvs; and DNSRecord, which calls no Cloudflare API here.
+// run: CloudflareAccount, whose fake validates every account as name; and
+// KVNamespace and DNSRecord, on kvs.
 func setupInstallation(name string, kvs *scopedKV) func(mgr manager.Manager) error {
 	return func(mgr manager.Manager) error {
 		accounts := &CloudflareAccountReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
@@ -127,7 +141,9 @@ func setupInstallation(name string, kvs *scopedKV) func(mgr manager.Manager) err
 		if err := kvNamespaces.SetupWithManager(mgr); err != nil {
 			return err
 		}
-		return (&DNSRecordReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr)
+		return (&DNSRecordReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			NewDNSRecordAPI: func(string) (DNSRecordAPI, error) { return fakeDNSRecordAPI{kvs.records}, nil },
+		}).SetupWithManager(mgr)
 	}
 }
 
@@ -182,9 +198,81 @@ func installationUser(ctx context.Context, name string, namespaces ...string) *r
 	return user.Config()
 }
 
+// grantLeaderElection grants the user name, in namespace, what the chart's
+// leader election Role grants an installation in its release namespace
+// (templates/rbac.yaml).
+func grantLeaderElection(ctx context.Context, name, namespace string) {
+	GinkgoHelper()
+	objects := []client.Object{
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name + "-leader-election", Namespace: namespace},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
+					Verbs: []string{"get", "list", "watch", "create", "update", "patch", "delete"}},
+				{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"create", "patch"}},
+			}},
+		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name + "-leader-election", Namespace: namespace},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name + "-leader-election"}},
+	}
+	for _, obj := range objects {
+		Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+		DeferCleanup(forceDelete, ctx, obj.DeepCopyObject().(client.Object), client.ObjectKeyFromObject(obj))
+	}
+}
+
+// eventLog keeps the Events a fake recorder records, for a spec that looks
+// for several, in any order.
+type eventLog struct {
+	recorder *events.FakeRecorder
+	seen     []string
+}
+
+// newEventLog records the Events of the rest of the spec.
+func newEventLog() *eventLog {
+	recorder := events.NewFakeRecorder(100)
+	SetEventRecorder(recorder)
+	DeferCleanup(func() { SetEventRecorder(nil) })
+	return &eventLog{recorder: recorder}
+}
+
+// all returns every Event recorded so far.
+func (l *eventLog) all() []string {
+	for {
+		select {
+		case event := <-l.recorder.Events:
+			l.seen = append(l.seen, event)
+		default:
+			return l.seen
+		}
+	}
+}
+
+// conflicts reads kflare_conflicting_installations.
+func conflicts() float64 {
+	return testutil.ToFloat64(conflictingInstallations)
+}
+
 var _ = Describe("Installations scoped to some namespaces or a label selector", func() {
 	ctx := context.Background()
 	const timeout, interval = 15 * time.Second, 100 * time.Millisecond
+
+	// publishedOn returns the scope annotations on the Lease at key, once its
+	// holder has published its scope there.
+	publishedOn := func(key types.NamespacedName) map[string]string {
+		GinkgoHelper()
+		var published map[string]string
+		Eventually(func(g Gomega) {
+			lease := &coordinationv1.Lease{}
+			g.Expect(k8sClient.Get(ctx, key, lease)).To(Succeed())
+			g.Expect(lease.Labels).To(HaveKeyWithValue(watchScopeLabel, "true"))
+			published = map[string]string{}
+			for _, annotation := range []string{watchNamespacesAnnotation, watchSelectorAnnotation} {
+				g.Expect(lease.Annotations).To(HaveKey(annotation))
+				published[annotation] = lease.Annotations[annotation]
+			}
+		}, timeout, interval).Should(Succeed())
+		return published
+	}
 
 	// createNamespace creates name: envtest runs no namespace controller, so a
 	// namespace is never deleted again, and each spec uses its own.
@@ -377,9 +465,14 @@ var _ = Describe("Installations scoped to some namespaces or a label selector", 
 			readerB, err := client.New(userB, client.Options{Scheme: scheme.Scheme})
 			Expect(err).NotTo(HaveOccurred())
 			kvsA, kvsB := newScopedKV(), newScopedKV()
-			startScopedManager(ctx, userA, mustWatchScope(homeA+","+shared, instanceLabel+"=a", readerA),
+			log := newEventLog()
+			grantLeaderElection(ctx, "kflare-scope-two-a", homeA)
+			grantLeaderElection(ctx, "kflare-scope-two-b", homeB)
+			leaseA := types.NamespacedName{Namespace: homeA, Name: "kflare-scope-two-a.kflare.dev"}
+			leaseB := types.NamespacedName{Namespace: homeB, Name: "kflare-scope-two-b.kflare.dev"}
+			startElectedManager(ctx, userA, mustWatchScope(homeA+","+shared, instanceLabel+"=a", readerA), leaseA,
 				setupInstallation("Installation A", kvsA))
-			startScopedManager(ctx, userB, mustWatchScope(homeB+","+shared, instanceLabel+"=b", readerB),
+			startElectedManager(ctx, userB, mustWatchScope(homeB+","+shared, instanceLabel+"=b", readerB), leaseB,
 				setupInstallation("Installation B", kvsB))
 
 			Expect(accountName("scope-two-a")).To(Equal("Installation A"))
@@ -406,6 +499,16 @@ var _ = Describe("Installations scoped to some namespaces or a label selector", 
 			Expect(kvsA.objects()).To(Equal(1))
 			Expect(kvsB.objects()).To(Equal(1))
 
+			By("each publishing its scope on its Lease, and warning of no overlap")
+			Expect(publishedOn(leaseA)).To(Equal(map[string]string{watchNamespacesAnnotation: homeA + "," + shared,
+				watchSelectorAnnotation: instanceLabel + "=a"}))
+			Expect(publishedOn(leaseB)).To(Equal(map[string]string{watchNamespacesAnnotation: homeB + "," + shared,
+				watchSelectorAnnotation: instanceLabel + "=b"}))
+			Consistently(func(g Gomega) {
+				g.Expect(log.all()).NotTo(ContainElement(ContainSubstring(reasonOverlappingInstallation)))
+				g.Expect(conflicts()).To(BeZero())
+			}, 2*time.Second, interval).Should(Succeed())
+
 			By("each deleting its own resource's KV namespace")
 			for _, key := range []types.NamespacedName{kvA, kvB} {
 				Expect(k8sClient.Delete(ctx, &cloudflarev1alpha1.KVNamespace{ObjectMeta: metav1.ObjectMeta{
@@ -420,8 +523,8 @@ var _ = Describe("Installations scoped to some namespaces or a label selector", 
 	It("lets two installations whose selectors overlap reconcile a resource both select to one object, and delete it",
 		func() {
 			// Installations A and B watch the same namespaces, A by team and B by
-			// tier, and call one Cloudflare account. Overlapping scopes are not
-			// detected: both reconcile what both select.
+			// tier, and call one Cloudflare account: both reconcile what both
+			// select, and each warns of the other.
 			const home, shared = "scope-overlap-home", "scope-overlap-shared"
 			for _, namespace := range []string{home, shared} {
 				createNamespace(namespace)
@@ -432,15 +535,35 @@ var _ = Describe("Installations scoped to some namespaces or a label selector", 
 			createKV(kv, both, "scope-overlap")
 
 			kvs := newScopedKV()
+			log := newEventLog()
 			for user, selector := range map[string]string{"kflare-overlap-a": "team=a", "kflare-overlap-b": "tier=web"} {
 				config := installationUser(ctx, user, home, shared)
+				grantLeaderElection(ctx, user, home)
 				reader, err := client.New(config, client.Options{Scheme: scheme.Scheme})
 				Expect(err).NotTo(HaveOccurred())
-				startScopedManager(ctx, config, mustWatchScope(home+","+shared, selector, reader),
-					setupInstallation("One account", kvs))
+				startElectedManager(ctx, config, mustWatchScope(home+","+shared, selector, reader),
+					types.NamespacedName{Namespace: home, Name: user + ".kflare.dev"}, setupInstallation("One account", kvs))
 			}
 			expectReady(&cloudflarev1alpha1.KVNamespace{}, kv, "Synced")
 			Consistently(kvs.objects, 2*time.Second, interval).Should(Equal(1), "one KV namespace, not one each")
+
+			By("warning, on each installation's Lease, of the other, whose scope overlaps its own")
+			overlap := func(other, otherSelector, selector string) string {
+				namespaces := "namespaces " + home + ", " + shared
+				return "Warning " + reasonOverlappingInstallation + " The scope of the kflare installation holding " +
+					"Lease " + home + "/" + other + ".kflare.dev (" + namespaces + ", resources matching " +
+					otherSelector + ") overlaps this installation's (" + namespaces + ", resources matching " +
+					selector + "): both reconcile any resource or CloudflareAccount that both select. Give each " +
+					"installation namespaces or a selector that the other's leaves out"
+			}
+			Eventually(log.all, timeout, interval).Should(ContainElements(
+				overlap("kflare-overlap-b", "tier=web", "team=a"), overlap("kflare-overlap-a", "team=a", "tier=web")))
+			Expect(conflicts()).To(Equal(1.0))
+			Consistently(func() int {
+				return len(slices.DeleteFunc(slices.Clone(log.all()), func(event string) bool {
+					return !strings.Contains(event, reasonOverlappingInstallation)
+				}))
+			}, 2*time.Second, interval).Should(Equal(2), "an overlap is reported once, not at each check")
 
 			Expect(k8sClient.Delete(ctx, &cloudflarev1alpha1.KVNamespace{ObjectMeta: metav1.ObjectMeta{
 				Name: kv.Name, Namespace: kv.Namespace}})).To(Succeed())
@@ -563,5 +686,140 @@ var _ = Describe("Installations scoped to some namespaces or a label selector", 
 			`kflare.dev/adoption-policy: adopt to manage it here only if none does: two installations would then ` +
 			`manage it`))
 		Expect(kvs.objects()).To(Equal(1))
+	})
+
+	It("warns, from a standby, of another installation holding its leader election Lease with another scope",
+		func() {
+			// Two releases in one namespace given the same leaderElectionID: B
+			// waits on the Lease A holds, and would manage nothing for as long
+			// as A runs.
+			const release, homeA, homeB, shared = "scope-lease", "scope-lease-a", "scope-lease-b", "scope-lease-shared"
+			for _, namespace := range []string{release, homeA, homeB, shared} {
+				createNamespace(namespace)
+			}
+			a, b := map[string]string{instanceLabel: "a"}, map[string]string{instanceLabel: "b"}
+			createAccount("scope-lease-a", a, homeA)
+			createAccount("scope-lease-b", b, homeB)
+			kvB := types.NamespacedName{Name: "kv-b", Namespace: shared}
+			createKV(kvB, b, "scope-lease-b")
+			log := newEventLog()
+
+			lease := types.NamespacedName{Namespace: release, Name: "kflare.kflare.dev"}
+			start := func(user, home, selector string) {
+				GinkgoHelper()
+				config := installationUser(ctx, user, home, shared)
+				grantLeaderElection(ctx, user, release)
+				reader, err := client.New(config, client.Options{Scheme: scheme.Scheme})
+				Expect(err).NotTo(HaveOccurred())
+				startElectedManager(ctx, config, mustWatchScope(home+","+shared, selector, reader), lease,
+					setupInstallation(user, newScopedKV()))
+			}
+			start("kflare-lease-a", homeA, instanceLabel+"=a")
+			Expect(publishedOn(lease)).To(HaveKeyWithValue(watchSelectorAnnotation, instanceLabel+"=a"))
+			start("kflare-lease-b", homeB, instanceLabel+"=b")
+
+			Eventually(log.all, timeout, interval).Should(ContainElement("Warning " + reasonSharedLeaderElection +
+				" Lease scope-lease/kflare.kflare.dev, which this kflare installation's leader election waits for, is " +
+				"held by an installation with another scope (namespaces scope-lease-a, scope-lease-shared, resources " +
+				"matching kflare.dev/instance=a), so this one (namespaces scope-lease-b, scope-lease-shared, " +
+				"resources matching kflare.dev/instance=b) manages nothing while it runs: give each installation a " +
+				"leaderElectionID of its own"))
+			expectUntouched(&cloudflarev1alpha1.KVNamespace{}, kvB)
+			Expect(publishedOn(lease)).To(HaveKeyWithValue(watchSelectorAnnotation, instanceLabel+"=a"),
+				"the standby published its scope on a Lease it does not hold")
+			Expect(log.all()).NotTo(ContainElement(ContainSubstring(reasonOverlappingInstallation)))
+		})
+
+	It("stops managing, in one installation, the records of a namespace relabelled out of a Zone's "+
+		"allowedReferences, leaves their objects when they are deleted, and touches nothing of the other's", func() {
+		const homeA, homeB, platform, team = "scope-nsmove-a", "scope-nsmove-b", "scope-nsmove-platform",
+			"scope-nsmove-team"
+		for _, namespace := range []string{homeA, homeB, platform} {
+			createNamespace(namespace)
+		}
+		access := map[string]string{"kflare-test/zone-access": "web"}
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: team,
+			Labels: access}})).To(Succeed())
+		a, b := map[string]string{instanceLabel: "a"}, map[string]string{instanceLabel: "b"}
+		createAccount("scope-nsmove-a", a, homeA)
+		createAccount("scope-nsmove-b", b, homeB)
+
+		// A's Zone, in the platform team's namespace, which lets the namespaces
+		// labelled for it use it for www.
+		const hostname = "www.scope-nsmove.example.com"
+		zone := &cloudflarev1alpha1.Zone{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: platform, Labels: a},
+			Spec: cloudflarev1alpha1.ZoneSpec{AccountRef: corev1.LocalObjectReference{Name: "scope-nsmove-a"},
+				ZoneSpecExtras: cloudflarev1alpha1.ZoneSpecExtras{Name: "scope-nsmove.example.com",
+					AllowedReferences: []cloudflarev1alpha1.ZoneAllowedReference{{
+						Namespaces: *selectorAllowing(access), Hostnames: []string{hostname}}}}},
+		}
+		Expect(k8sClient.Create(ctx, zone)).To(Succeed())
+		DeferCleanup(forceDelete, ctx, &cloudflarev1alpha1.Zone{}, client.ObjectKeyFromObject(zone))
+		zone.Status.CloudflareMetadata.ZoneID = "zone-scope-nsmove"
+		Expect(updateReady(ctx, k8sClient, zone, "Synced", "synced")).To(Succeed())
+
+		kvB := types.NamespacedName{Name: "kv-b", Namespace: team}
+		createKV(kvB, b, "scope-nsmove-b")
+		log := newEventLog()
+
+		kvsA, kvsB := newScopedKV(), newScopedKV()
+		for user, scope := range map[string][3]string{"kflare-nsmove-a": {homeA + "," + platform, "a", "A"},
+			"kflare-nsmove-b": {homeB, "b", "B"}} {
+			namespaces := append(strings.Split(scope[0], ","), team)
+			config := installationUser(ctx, user, namespaces...)
+			reader, err := client.New(config, client.Options{Scheme: scheme.Scheme})
+			Expect(err).NotTo(HaveOccurred())
+			kvs := kvsA
+			if scope[2] == "B" {
+				kvs = kvsB
+			}
+			startScopedManager(ctx, config, mustWatchScope(strings.Join(namespaces, ","), instanceLabel+"="+scope[1],
+				reader), setupInstallation("Installation "+scope[2], kvs))
+		}
+		// A record waits a minute for an account that is not ready yet: nothing
+		// watches the account for it.
+		Expect(accountName("scope-nsmove-a")).To(Equal("Installation A"))
+		record := &cloudflarev1alpha1.DNSRecord{
+			ObjectMeta: metav1.ObjectMeta{Name: "www", Namespace: team, Labels: a},
+			Spec: cloudflarev1alpha1.DNSRecordSpec{ZoneRef: cloudflarev1alpha1.ZoneReference{Name: "web",
+				Namespace: platform}, Name: hostname, Type: "A", Content: "192.0.2.1"},
+		}
+		Expect(k8sClient.Create(ctx, record)).To(Succeed())
+		DeferCleanup(forceDelete, ctx, &cloudflarev1alpha1.DNSRecord{}, client.ObjectKeyFromObject(record))
+		expectReady(&cloudflarev1alpha1.DNSRecord{}, client.ObjectKeyFromObject(record), "Synced")
+		Expect(kvsA.dnsRecords()).To(Equal(1))
+		expectReady(&cloudflarev1alpha1.KVNamespace{}, kvB, "Synced")
+		before := &cloudflarev1alpha1.KVNamespace{}
+		Expect(k8sClient.Get(ctx, kvB, before)).To(Succeed())
+		callsB := len(kvsB.accountIDs())
+
+		By("reporting ZoneReferenceNotAllowed once the namespace loses the Zone's label")
+		namespace := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: team}, namespace)).To(Succeed())
+		patch := client.MergeFrom(namespace.DeepCopy())
+		delete(namespace.Labels, "kflare-test/zone-access")
+		Expect(k8sClient.Patch(ctx, namespace, patch)).To(Succeed())
+		expectReady(&cloudflarev1alpha1.DNSRecord{}, client.ObjectKeyFromObject(record), reasonZoneReferenceNotAllowed)
+
+		By("leaving the record in Cloudflare, with a Warning Event, when its resource is deleted")
+		Expect(k8sClient.Delete(ctx, record)).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(record),
+				&cloudflarev1alpha1.DNSRecord{}))
+		}, timeout, interval).Should(BeTrue())
+		Expect(kvsA.dnsRecords()).To(Equal(1), "the record was deleted from Cloudflare")
+		Eventually(log.all, timeout, interval).Should(ContainElement(And(
+			HavePrefix("Warning "+reasonZoneReferenceNotAllowed), HaveSuffix("stays in Cloudflare"))))
+
+		By("leaving the other installation's resource in the namespace as it was")
+		Consistently(func(g Gomega) {
+			after := &cloudflarev1alpha1.KVNamespace{}
+			g.Expect(k8sClient.Get(ctx, kvB, after)).To(Succeed())
+			g.Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
+			g.Expect(kvsB.accountIDs()).To(HaveLen(callsB))
+			g.Expect(kvsB.dnsRecords()).To(BeZero())
+		}, 2*time.Second, interval).Should(Succeed())
+		Expect(kvsB.objects()).To(Equal(1))
 	})
 })

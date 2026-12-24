@@ -898,10 +898,11 @@ watchNamespaces:
   `watchNamespaces`. Its memory follows them (see [Scaling and resources](#scaling-and-resources)).
 - **Its permissions follow.** The chart grants what the controller needs on Secrets, ConfigMaps and the kflare kinds
   with a Role and a RoleBinding in each namespace listed, and keeps its ClusterRole to what is cluster-wide:
-  `CloudflareAccount`s, reading Namespaces (for `spec.allowedNamespaces`), creating Events (a `CloudflareAccount`'s go
-  to the `default` namespace), and the metrics reviews with `metrics.secure`. The namespaces must exist before the
-  chart is installed: for namespaces created later, `rbac.namespaced: false` grants everything with the ClusterRole, as
-  without `watchNamespaces`.
+  `CloudflareAccount`s, reading Namespaces (for `spec.allowedNamespaces`) and Leases (for other installations' scopes,
+  see [Several installations in one cluster](#several-installations-in-one-cluster)), creating Events (a
+  `CloudflareAccount`'s go to the `default` namespace), and the metrics reviews with `metrics.secure`. The namespaces
+  must exist before the chart is installed: for namespaces created later, `rbac.namespaced: false` grants everything
+  with the ClusterRole, as without `watchNamespaces`.
 - **It manages the `CloudflareAccount`s whose token Secret is in a namespace it watches**, the only tokens it can read,
   so list the namespace of each token Secret too, such as `kflare` above. A resource that names another account
   reports reason `NotWatched`, and kflare makes no Cloudflare call for it. An account's `spec.allowedNamespaces` still
@@ -943,12 +944,22 @@ crds:
   `a634e97e.kflare.dev`, the name earlier releases used, so that upgrading it never runs two leaders at once. Scoping
   an installation that already runs changes its Lease: during that upgrade, the old pod and the new one may both
   reconcile the resources they share for a few seconds. To keep one leader throughout, set `leaderElectionID` to
-  `a634e97e.kflare.dev`.
+  `a634e97e.kflare.dev`. Two releases in one namespace given the same `leaderElectionID` take turns: the second waits
+  as a standby, managing nothing, for as long as the first runs. Its pods say so (below).
 - **Their scopes must not overlap.** Installations that share namespaces need selectors that no labels match both:
-  kflare cannot tell, and both reconcile what both select. With one Cloudflare account behind both, that still makes
-  one object, which either deletes with the resource, but each writes the resource's status and calls Cloudflare for
-  it. An installation without `watchNamespaces` or `watchSelector` manages everything, so it cannot share a cluster
-  with another.
+  both reconcile what both select. With one Cloudflare account behind both, that still makes one object, which either
+  deletes with the resource, but each writes the resource's status and calls Cloudflare for it. An installation
+  without `watchNamespaces` or `watchSelector` manages everything, so it cannot share a cluster with another.
+- **kflare warns when they do.** With leader election on (`leaderElection`, the default), the leader publishes its
+  installation's scope on its Lease, as the label `kflare.dev/watch-scope` and the annotations
+  `kflare.dev/watch-namespaces` and `kflare.dev/watch-selector`, and reads the other installations' every minute. When
+  another's overlaps its own (a namespace in common, and labels that both selectors match, such as `team=a` and
+  `tier=web`), it logs an error and records a Warning Event with reason `OverlappingInstallation` on its Lease, naming
+  the other's Lease and both scopes, and `kflare_conflicting_installations` counts them (see [Monitoring](#monitoring)).
+  Both installations warn, whichever started first: `kubectl get events -n <release namespace>` shows it. A standby
+  whose Lease is held by an installation with another scope, two releases sharing a `leaderElectionID`, warns the same
+  way with reason `SharedLeaderElection`. It is a warning, not a refusal: an overlap during a move may be deliberate.
+  An installation without leader election, or of a release before this one, publishes nothing, and so is not compared.
 - **Each keeps its own rate limit budgets.** Installations whose accounts use the same token, or tokens of one
   Cloudflare user, share Cloudflare's limit for it: split `cloudflareRateLimit` between them (see
   [Cloudflare's API rate limit](#cloudflares-api-rate-limit)), or give each installation its own account API token.
@@ -1501,6 +1512,7 @@ them, or see [Datadog](#datadog) for its Agent. It also serves its own:
 | `kflare_resources{kind,ready,reason}` | Resources by the status and reason of their `Ready` condition, as `kubectl get` shows them: `ready="Unknown"` with no reason for one no reconcile has reached. Only the leader serves it, so a sum across pods counts each resource once |
 | `kflare_drift_corrections_total{kind}` | Writes made because Cloudflare differed from a spec that had not changed, so kflare undid a change made outside it (see [What each controller compares](../ARCHITECTURE.md#when-drift-is-detected)) |
 | `kflare_account_token_expiry_timestamp_seconds{account}` | When each `CloudflareAccount`'s API token expires, in seconds since the Unix epoch, as Cloudflare last reported it (`status.tokenExpiresAt`); none for a token that never expires. Only the leader serves it |
+| `kflare_conflicting_installations` | Other kflare installations whose scope overlaps this one's, on the leader; on a standby, 1 when the Lease it waits for is held by an installation with another scope. Above 0, see [Several installations in one cluster](#several-installations-in-one-cluster) |
 
 `controller` is the name controller-runtime's metrics give the controller, the kind in lower case such as `dnsrecord`,
 so the two can be read together. No label holds a resource's name, a zone ID or a URL, but `account`, the name of a

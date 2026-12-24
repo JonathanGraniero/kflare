@@ -241,6 +241,69 @@ func secretNamespaceNotAllowed(ctx context.Context, what, namespace string) *con
 	}
 }
 
+// overlaps reports whether a resource or a CloudflareAccount may fall in both
+// s and other: they watch a namespace in common, and some set of labels
+// matches both of their selectors. Both installations would reconcile it.
+func (s WatchScope) overlaps(other WatchScope) bool {
+	shared := s.namespaces == nil || other.namespaces == nil ||
+		slices.ContainsFunc(s.namespaces, func(namespace string) bool { return slices.Contains(other.namespaces, namespace) })
+	return shared && selectorsOverlap(s.selector, other.selector)
+}
+
+// selectorsOverlap reports whether some set of labels matches both a and b,
+// either of which may be nil, which matches every set. A requirement names one
+// key, so each key's requirements are checked on their own, against values
+// that stand for all others: the label missing, each value they name, the
+// integers next to those that are integers, which is what bounds Gt and Lt
+// leave, and a value none of them names.
+func selectorsOverlap(a, b labels.Selector) bool {
+	byKey := map[string][]labels.Requirement{}
+	for _, selector := range []labels.Selector{a, b} {
+		if selector == nil {
+			continue
+		}
+		requirements, _ := selector.Requirements()
+		for _, requirement := range requirements {
+			byKey[requirement.Key()] = append(byKey[requirement.Key()], requirement)
+		}
+	}
+	for key, requirements := range byKey {
+		var unnamed strings.Builder
+		unnamed.WriteString("x")
+		candidates := []labels.Set{{}}
+		for _, requirement := range requirements {
+			for _, value := range requirement.ValuesUnsorted() {
+				unnamed.WriteString(value)
+				candidates = append(candidates, labels.Set{key: value})
+				if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+					candidates = append(candidates, labels.Set{key: strconv.FormatInt(n-1, 10)},
+						labels.Set{key: strconv.FormatInt(n+1, 10)})
+				}
+			}
+		}
+		// Longer than any value named, and not an integer.
+		candidates = append(candidates, labels.Set{key: unnamed.String()})
+		if !slices.ContainsFunc(candidates, func(set labels.Set) bool {
+			return !slices.ContainsFunc(requirements, func(r labels.Requirement) bool { return !r.Matches(set) })
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// scopeAnnotations returns the annotations by which an installation publishes
+// s on its leader election Lease (installationCheck), in the syntax of the
+// flags --watch-namespaces and --watch-selector.
+func (s WatchScope) scopeAnnotations() map[string]string {
+	selector := ""
+	if s.selector != nil {
+		selector = s.selector.String()
+	}
+	return map[string]string{watchNamespacesAnnotation: strings.Join(s.namespaces, ","),
+		watchSelectorAnnotation: selector}
+}
+
 // selects reports whether obj's labels match the scope's selector.
 func (s WatchScope) selects(obj client.Object) bool {
 	return s.selector == nil || s.selector.Matches(labels.Set(obj.GetLabels()))

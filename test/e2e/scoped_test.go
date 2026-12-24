@@ -100,6 +100,15 @@ var _ = Describe("an installation scoped to a namespace", Ordered, func() {
 			"the scoped installation was refused something it needs")
 	})
 
+	It("warns, on its Lease, of the suite's installation, whose scope of every namespace overlaps its own", func() {
+		Eventually(func() (string, error) {
+			out, err := utils.Run(exec.Command("kubectl", "get", "events", "-n", scopedNamespace, "--field-selector",
+				"reason=OverlappingInstallation,involvedObject.name="+scopedLease, "-o", "jsonpath={.items[*].message}"))
+			return string(out), err
+		}, 3*time.Minute, 5*time.Second).Should(ContainSubstring(
+			"(every namespace, every resource) overlaps this installation's (namespaces " + scopedNamespace))
+	})
+
 	It("can read the Secrets of the namespace it watches, and of no other", func() {
 		// canI returns kubectl auth can-i's answer for the scoped installation's
 		// ServiceAccount: its last line, as kubectl prints any warning before it,

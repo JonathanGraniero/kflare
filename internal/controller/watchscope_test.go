@@ -106,6 +106,41 @@ var _ = Describe("WatchScope", func() {
 		Expect(scope.String()).To(Equal("every namespace, every resource, instance dev"))
 	})
 
+	Describe("overlaps", func() {
+		DescribeTable("tells whether a resource may fall in both scopes, both ways round",
+			func(namespacesA, selectorA, namespacesB, selectorB string, want bool) {
+				a, b := mustWatchScope(namespacesA, selectorA, nil), mustWatchScope(namespacesB, selectorB, nil)
+				Expect(a.overlaps(b)).To(Equal(want))
+				Expect(b.overlaps(a)).To(Equal(want))
+			},
+			Entry("two installations of everything", "", "", "", "", true),
+			Entry("everything and some namespaces", "", "", "team-a", "", true),
+			Entry("namespaces in common", "team-a,team-b", "", "team-b,team-c", "", true),
+			Entry("no namespace in common", "team-a,team-b", "", "team-c", "", false),
+			Entry("no namespace in common, whatever the selectors", "team-a", "", "team-b", "", false),
+			Entry("a selector and none", "team-a", "kflare.dev/instance=a", "team-a", "", true),
+			Entry("the same selector", "", "kflare.dev/instance=a", "", "kflare.dev/instance=a", true),
+			Entry("one key, other values", "", "kflare.dev/instance=a", "", "kflare.dev/instance=b", false),
+			Entry("selectors on other keys, which one resource may both match", "", "team=a", "", "tier=web", true),
+			Entry("a value in a set", "", "team in (a,b)", "", "team=b", true),
+			Entry("disjoint sets", "", "team in (a,b)", "", "team in (c)", false),
+			Entry("a set and its complement", "", "team in (a,b)", "", "team notin (a,b)", false),
+			Entry("a value excluded", "", "team!=a", "", "team=a", false),
+			Entry("another value than one excluded", "", "team!=a", "", "team", true),
+			Entry("another value than one excluded, whatever it is", "", "team!=x", "", "team", true),
+			Entry("an integer above a bound", "", "tier>3", "", "tier", true),
+			Entry("the label and its absence", "", "team", "", "!team", false),
+			Entry("an absence that an exclusion allows", "", "!team", "", "team notin (a)", true),
+			Entry("one requirement of several conflicting", "", "team=a,tier=web", "", "team=b,tier=web", false),
+			Entry("the integer between two bounds", "", "tier>3", "", "tier<5", true),
+			Entry("no integer between two bounds", "", "tier>3", "", "tier<4", false),
+			Entry("an integer above an excluded one", "", "tier>3,tier<6", "", "tier notin (4)", true),
+			Entry("every integer between two bounds excluded", "", "tier>3,tier<6", "", "tier notin (4,5)", false),
+			Entry("an integer below an excluded one", "", "tier<6", "", "tier notin (5)", true),
+			Entry("a bound and a value that is no integer", "", "tier>3", "", "tier=web", false),
+		)
+	})
+
 	Describe("WithInstanceID", func() {
 		It("takes a DNS label, or nothing", func() {
 			for _, id := range []string{"", "dev", "prod-eu-1", strings.Repeat("a", 63)} {
