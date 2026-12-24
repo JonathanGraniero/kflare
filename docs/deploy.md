@@ -225,9 +225,10 @@ Cloudflare object or configures the same settings (`NameConflict`, `TitleConflic
 `RulesetConflict`, `CredentialsSecretConflict`, `AlreadyConfigured`, `TunnelAlreadyConfigured`); the object exists,
 or is missing, against the adoption policy (`AlreadyExists`, `NotFound`, `InvalidAdoptionPolicy`); a setting is wrong
 (`AccountNotAllowed`, `ZoneReferenceNotAllowed`, `AccountMismatch`, `InvalidAllowedNamespaces`,
-`R2BucketJurisdictionUnsupported`, `TokenKeyMissing`, `ScriptKeyMissing`, `BindingSecretKeyMissing`); the account, or
-a resource referenced, is outside what the installation watches (`NotWatched`). kflare retries any other reason, or
-waits for what it names to appear or become ready.
+`R2BucketJurisdictionUnsupported`, `TokenKeyMissing`, `ScriptKeyMissing`, `BindingSecretKeyMissing`); a Worker's
+secret binding names an account's token Secret (`BindingSecretNotAllowed`); the account, or a resource referenced, is
+outside what the installation watches (`NotWatched`). kflare retries any other reason, or waits for what it names to
+appear or become ready.
 
 [kstatus]: https://github.com/kubernetes-sigs/cli-utils/tree/master/pkg/kstatus
 
@@ -282,6 +283,7 @@ data:
           AccountMismatch = true,
           InvalidAllowedNamespaces = true,
           R2BucketJurisdictionUnsupported = true,
+          BindingSecretNotAllowed = true,
           -- A Secret or ConfigMap exists but lacks the key the spec names
           TokenKeyMissing = true,
           ScriptKeyMissing = true,
@@ -471,9 +473,10 @@ spec:
         status.conditions.exists(c, c.type == 'Ready' && c.status == 'False' && c.observedGeneration ==
         metadata.generation && c.reason in ['TerminalError', 'InvalidToken', 'TokenExpired', 'TokenDisabled',
         'AccountNotAllowed', 'ZoneReferenceNotAllowed', 'NotWatched', 'AccountMismatch', 'InvalidAllowedNamespaces',
-        'R2BucketJurisdictionUnsupported', 'TokenKeyMissing', 'ScriptKeyMissing', 'BindingSecretKeyMissing',
-        'AlreadyExists', 'NotFound', 'InvalidAdoptionPolicy', 'NameConflict', 'TitleConflict', 'PatternConflict',
-        'RulesetConflict', 'CredentialsSecretConflict', 'AlreadyConfigured', 'TunnelAlreadyConfigured'])
+        'R2BucketJurisdictionUnsupported', 'BindingSecretNotAllowed', 'TokenKeyMissing', 'ScriptKeyMissing',
+        'BindingSecretKeyMissing', 'AlreadyExists', 'NotFound', 'InvalidAdoptionPolicy', 'NameConflict',
+        'TitleConflict', 'PatternConflict', 'RulesetConflict', 'CredentialsSecretConflict', 'AlreadyConfigured',
+        'TunnelAlreadyConfigured'])
       current: >-
         status.conditions.exists(c, c.type == 'Ready' && c.status == 'True' && c.observedGeneration ==
         metadata.generation)
@@ -498,9 +501,10 @@ spec:
         status.conditions.exists(c, c.type == 'Ready' && c.status == 'False' && c.observedGeneration ==
         metadata.generation && c.reason in ['TerminalError', 'InvalidToken', 'TokenExpired', 'TokenDisabled',
         'AccountNotAllowed', 'ZoneReferenceNotAllowed', 'NotWatched', 'AccountMismatch', 'InvalidAllowedNamespaces',
-        'R2BucketJurisdictionUnsupported', 'TokenKeyMissing', 'ScriptKeyMissing', 'BindingSecretKeyMissing',
-        'AlreadyExists', 'NotFound', 'InvalidAdoptionPolicy', 'NameConflict', 'TitleConflict', 'PatternConflict',
-        'RulesetConflict', 'CredentialsSecretConflict', 'AlreadyConfigured', 'TunnelAlreadyConfigured'])
+        'R2BucketJurisdictionUnsupported', 'BindingSecretNotAllowed', 'TokenKeyMissing', 'ScriptKeyMissing',
+        'BindingSecretKeyMissing', 'AlreadyExists', 'NotFound', 'InvalidAdoptionPolicy', 'NameConflict',
+        'TitleConflict', 'PatternConflict', 'RulesetConflict', 'CredentialsSecretConflict', 'AlreadyConfigured',
+        'TunnelAlreadyConfigured'])
       current: >-
         status.conditions.exists(c, c.type == 'Ready' && c.status == 'True' && c.observedGeneration ==
         metadata.generation)
@@ -905,7 +909,9 @@ crds:
 
 - **The controller can read every Secret in the cluster**, unless `watchNamespaces` limits it to some namespaces (see
   [Scoping an installation](#scoping-an-installation)). It needs to read token Secrets wherever `CloudflareAccount`s
-  point, `WorkerScript` secret bindings, and to manage Tunnel credential Secrets.
+  point, `WorkerScript` secret bindings, and to manage Tunnel credential Secrets. A `WorkerScript`'s secret
+  binding cannot name a `CloudflareAccount`'s token Secret (`BindingSecretNotAllowed`): a Worker's code can hand out
+  what it binds, and permission to apply a WorkerScript is not permission to read the token.
 - **A CloudflareAccount is open to every namespace until it says otherwise.** Any namespaced resource can reference any
   `CloudflareAccount` by name, unless the account sets `spec.allowedNamespaces`. Without it, treat permission to create
   kflare resources as permission to use every account's token. See
@@ -1773,6 +1779,7 @@ kubectl -n kflare-system logs deploy/kflare           # controller log (JSON)
 | `R2BucketJurisdictionUnsupported` | A WorkerScript's `r2BucketRef` names an R2Bucket outside the default jurisdiction, which kflare cannot bind yet | Bind a bucket in the default jurisdiction |
 | `ScriptConfigMapNotFound`, `ScriptKeyMissing` | A WorkerScript's `scriptConfigMapRef` names a missing ConfigMap, or a key that is missing or empty in it | Fix the ConfigMap or the reference |
 | `BindingSecretNotFound`, `BindingSecretKeyMissing` | A WorkerScript binding's `secretKeyRef` names a missing Secret, or a key that is missing or empty in it | Fix the Secret or the reference |
+| `BindingSecretNotAllowed` | A WorkerScript binding's `secretKeyRef` names a `CloudflareAccount`'s token Secret: one an account's `spec.tokenSecretRef` names, or one that still carries `kflare.dev/token-protection`. A Worker's code can hand out what it binds, so kflare neither reads the Secret for the binding nor uploads the Worker | Keep the binding's value in a Secret of its own. A Worker that calls Cloudflare's API gets a token of its own, with only the permissions it needs |
 | `ReplacingItems` | Cloudflare is replacing an `IPList`'s items in the background | Nothing: kflare checks again every 2 seconds |
 | `RulesetConflict` | Another rule in the zone already deploys the `ManagedRuleset`'s managed ruleset: another ManagedRuleset, or a rule made in the dashboard or the API | Keep one ManagedRuleset per ruleset and zone, or delete the other rule; kflare checks again every minute |
 | `ListInUse` | A deleted `IPList`'s list is still used by a rule, and Cloudflare does not delete it until no rule does | Remove the `$name` from the rules that use it (a kflare rule's goes with its resource), or annotate the IPList `kflare.dev/deletion-policy: retain` to keep the list |

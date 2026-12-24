@@ -79,6 +79,14 @@ hold, is told from a missing one by a read past the cache (`getReference`). Eith
 `NotWatched`, and kflare makes no Cloudflare call for it. The scope reaches every reconcile and watch handler through
 their context, which derives from the manager's base context.
 
+A WorkerScript's secret binding never reads a `CloudflareAccount`'s token Secret. A Worker's code can return what it
+binds, so the binding would hand the API token to whoever may apply a WorkerScript in the Secret's namespace, with no
+permission to read the Secret. `bindingSecret` refuses it with reason `BindingSecretNotAllowed`, and nothing is
+uploaded: before the read, a Secret that any account names (`isTokenSecret`: its `spec.tokenSecretRef`, or
+`status.protectedTokenSecret` while it still protects one it named before), and after it, one that still carries
+`kflare.dev/token-protection`, which an account that is gone or out of reach left on a Secret that may still hold a
+token. Should the accounts not be listed, the binding is refused and asked for again after a minute.
+
 Each controller declares a narrow interface over the Cloudflare SDK (for example `DNSRecordAPI`) holding only the calls it
 makes. The production client (`pkg/cloudflare.Client`) embeds cloudflare-go v0 and satisfies all of them, except those of
 the generated kinds, such as `KVNamespaceAPI`, and of the rule kinds (`RulesetRuleAPI`): each is part of a cloudflare-go
