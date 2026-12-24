@@ -94,6 +94,16 @@ CRD defaults, so nothing is late-initialized.
     role, between `+kflare-gen:begin` and `+kflare-gen:end`; and a sample in `config/samples`
   - `internal/controller/zz_generated.<kind>_test.go`: an envtest table per kind, for the lifecycle specs above and the
     immutability and validation cases (`crudresource_specs_test.go`)
+  - For a kind of any shape that `generator.yaml`'s top-level `v1beta1:` lists (none yet, `v1beta1.go`):
+    `api/v1beta1/zz_generated.<kind>_types.go`, its v1alpha1 types as package `v1beta1`, the hand-written types they
+    use named from `api/v1alpha1` so that both versions have one schema, and `api/v1beta1`'s registration. Its
+    v1alpha1 types gain `+kubebuilder:storageversion`, and controller-gen serves both versions in its CRD with the
+    `None` conversion ([docs/versioning.md](../docs/versioning.md#how-a-kind-graduates), step 1). With the list empty
+    the output is what it was. Tests: `v1beta1_test.go` (golden v1beta1 types of a CRUD and a rule kind, type-checked
+    in `api/v1beta1`), and `V1beta1Fixture` (`internal/controller/v1beta1_fixture_test.go`), whose CRD controller-gen
+    wrote for such a kind into `internal/controller/testdata/crd`, written and read through both versions on envtest.
+    Still to do: the release that stores `v1beta1` (step 2) rewrites each stored resource and trims
+    `status.storedVersions`, and an upgrade test runs that rewrite and rolls back a release
 - **Shared CRUD reconciler** (hand-written, `crudresource_controller.go`, the counterpart of
   `rulesetrule_controller.go`): ARCHITECTURE.md's reconcile loop for any kind a `crudResourceKind` describes, with
   adoption by key and claim labels (`claimedIDs`/`claimID`), recreation after a 404, writes only on drift, the retain

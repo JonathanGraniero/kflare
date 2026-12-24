@@ -169,6 +169,11 @@ func generate(cfg *config, s sdk, spec *apiSpec, header string) (*outputs, error
 	slices.SortFunc(controllers, func(a, b *controller) int { return strings.Compare(a.name, b.name) })
 	slices.SortFunc(ruleKinds, func(a, b *ruleKind) int { return strings.Compare(a.name, b.name) })
 	slices.SortFunc(settingsKinds, func(a, b *settingsKind) int { return strings.Compare(a.name, b.name) })
+	for _, kind := range cfg.V1beta1 {
+		if err := out.serveV1beta1(kind, header); err != nil {
+			return nil, err
+		}
+	}
 	src, err := emitKinds(controllers, ruleKinds, settingsKinds, hookedKinds, header)
 	if err != nil {
 		return nil, err

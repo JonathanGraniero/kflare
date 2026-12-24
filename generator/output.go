@@ -69,7 +69,8 @@ func sampleFile(lowerKind string) string {
 // stalePatterns match the files kflare-gen writes for a kind: one that
 // carries its marker but that it no longer writes is removed.
 var stalePatterns = []string{
-	typesFile("*"), controllerFile("*"), controllerTestFile("*"), sampleFile("*"),
+	typesFile("*"), controllerFile("*"), controllerTestFile("*"), sampleFile("*"), betaTypesFile("*"),
+	betaGroupVersionFile,
 }
 
 // kindFile is one of a kind's files: its path, and what emits it.
@@ -152,6 +153,9 @@ func (o *outputs) write(root string) error {
 		}
 	}
 	for path, src := range o.files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
+			return err
+		}
 		if err := os.WriteFile(filepath.Join(root, path), src, 0o644); err != nil {
 			return err
 		}
