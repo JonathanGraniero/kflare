@@ -1074,6 +1074,8 @@ type deletionParent struct {
 // reads the object first, and leaves one whose hostname the Zone does not
 // allow the resource's namespace, with a Warning Event: the ID may come from
 // the resource's claim label, which whoever may edit the resource may write.
+// When only that label names it, it leaves one the spec does not describe
+// (checkDescribed) the same way, in any namespace.
 func (r *crudResourceReconciler[O, A, R, L]) deleteObject(ctx context.Context, obj O, from deletionParent,
 	id string) (ctrl.Result, error) {
 	account, token, credErr := resolveAccountToken(ctx, r.Client, from.usedFrom, from.accountName, false)
@@ -1119,6 +1121,23 @@ func (r *crudResourceReconciler[O, A, R, L]) deleteObject(ctx context.Context, o
 			return ctrl.Result{}, leaveCloudflareObject(ctx, obj, condErr)
 		}
 	}
+	// Only the claim label names the object, and whoever may edit the
+	// resource may write it: the object goes only if it is the one the spec
+	// describes.
+	if r.kind.statusID(obj) == "" {
+		condErr, err := r.checkDescribed(ctx, api, obj, from.accountName, parentID, id)
+		switch {
+		case cfpkg.IsNotFound(err):
+			return ctrl.Result{}, nil
+		case err != nil:
+			return retryCleanup(err)
+		case condErr != nil:
+			log.FromContext(ctx).Info("Leaving the Cloudflare object of a resource being deleted", "reason",
+				condErr.Message)
+			recordWarning(obj, condErr.Reason, "Delete", condErr.Message+"; its Cloudflare object stays in Cloudflare")
+			return ctrl.Result{}, nil
+		}
+	}
 	if before := r.kind.hooks.beforeDelete; before != nil {
 		if err := before(ctx, api, obj, parentID, id); err != nil && !cfpkg.IsNotFound(err) {
 			return retryCleanup(err)
@@ -1139,6 +1158,43 @@ func (r *crudResourceReconciler[O, A, R, L]) deleteObject(ctx context.Context, o
 		return retryCleanup(err)
 	}
 	return ctrl.Result{}, nil
+}
+
+// checkDescribed returns why obj, whose status records no object, may not
+// delete the object id its claim label names, nil if it may: the object must
+// be the one obj finds by its spec's key in the account or zone parentID, as a
+// resource that adopts nothing finds it, so that its adoption policy picks no
+// object, and one the kind's refuse hook takes, as an IPList takes no list of
+// another kind. The spec describes no object while a reference gives no value:
+// its referenced resource is missing or not ready.
+func (r *crudResourceReconciler[O, A, R, L]) checkDescribed(ctx context.Context, api A, obj O, accountName,
+	parentID, id string) (*conditionError, error) {
+	k := r.kind
+	refs, condErr := r.resolveReferences(ctx, obj, accountName, "this "+k.name)
+	if condErr != nil {
+		return condErr, nil
+	}
+	bare := obj.DeepCopyObject().(O)
+	bare.SetAnnotations(nil)
+	key := r.objectKey(bare, refs)
+	found, current, err := r.find(ctx, api, bare, parentID, key, refs)
+	switch {
+	case err != nil:
+		return nil, err
+	case found != id:
+		return &conditionError{
+			Reason: k.conflictReason,
+			Message: fmt.Sprintf("%s %s, which only the claim label of this %s names, is not the %s %q its spec "+
+				"describes", k.noun, id, k.name, k.noun, key),
+		}, nil
+	case k.hooks.refuse == nil:
+		return nil, nil
+	case current == nil:
+		if current, err = k.get(ctx, api, obj, parentID, id); err != nil {
+			return nil, err
+		}
+	}
+	return k.hooks.refuse(current), nil
 }
 
 // deletionParent returns where a resource's object is deleted from. A zone's
