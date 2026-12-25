@@ -179,7 +179,7 @@ func TestServeV1beta1Refuses(t *testing.T) {
 }
 
 // TestRunServesV1beta1 runs kflare-gen with its kind served as v1beta1, then
-// without: the v1beta1 files it wrote go.
+// without: the v1beta1 files it wrote go, and controller-gen's with them.
 func TestRunServesV1beta1(t *testing.T) {
 	root := testRepository(t)
 	beta := []string{betaTypesFile("testkvnamespace"), betaGroupVersionFile}
@@ -199,10 +199,20 @@ func TestRunServesV1beta1(t *testing.T) {
 	if err != nil || !bytes.Contains(src, []byte(storageVersionMarker)) {
 		t.Errorf("the v1alpha1 types are the storage version: %v", err)
 	}
+	// controller-gen's deepcopy methods stay while a kind is served.
+	if err := os.WriteFile(filepath.Join(root, betaDeepCopyFile), []byte("package v1beta1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(writeConfig(t, runConfig+"v1beta1: [TestKVNamespace]\n"), committedSpec, root, boilerplate); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !exists(betaDeepCopyFile) {
+		t.Errorf("run with v1beta1 removed %s", betaDeepCopyFile)
+	}
 	if err := run(writeConfig(t, runConfig), committedSpec, root, boilerplate); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	for _, path := range beta {
+	for _, path := range append(beta, betaDeepCopyFile) {
 		if exists(path) {
 			t.Errorf("run without v1beta1 kept %s", path)
 		}

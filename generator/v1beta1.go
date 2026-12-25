@@ -26,6 +26,9 @@ import (
 const (
 	betaDir              = "api/v1beta1"
 	betaGroupVersionFile = betaDir + "/zz_generated.groupversion_info.go"
+	// betaDeepCopyFile is controller-gen's, which writes it only while the
+	// package has types.
+	betaDeepCopyFile = betaDir + "/zz_generated.deepcopy.go"
 )
 
 // storageVersionMarker keeps v1alpha1 the version the API server stores, as
@@ -92,7 +95,9 @@ func betaTypes(alpha []byte) ([]byte, error) {
 	visit = func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.SelectorExpr:
-			// A name from another package (metav1.Condition), or a field.
+			// A name from another package (metav1.Condition), or a field. The
+			// types files select only from packages and receivers, so there is no
+			// name to qualify on the left.
 			return false
 		case *ast.Field:
 			// Only a field's type names a type; its names are its own.
@@ -111,6 +116,8 @@ func betaTypes(alpha []byte) ([]byte, error) {
 			ast.Inspect(n.Type, visit)
 			return false
 		case *ast.ValueSpec:
+			// The types files' constants have no type or a basic one, and literal
+			// values, so they name none of api/v1alpha1's types.
 			return false
 		case *ast.Ident:
 			if n.IsExported() && !declared[n.Name] {
