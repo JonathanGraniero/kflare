@@ -16,8 +16,9 @@ SPDX-License-Identifier: MIT
 //   - A wrapped line joins the line it continues, since a release page shows
 //     each line break. Code blocks stay as they are.
 //
-// Run it from the repository's root. The Release workflow publishes its
-// output.
+// It refuses a section that still has make release-prep's TODO marks. Run it
+// from the repository's root. Tag release checks the notes before it tags,
+// and the Release workflow publishes them.
 package main
 
 import (
@@ -156,6 +157,10 @@ func releaseNotes(changelog, version, home string) (string, error) {
 	notes := strings.Trim(strings.Join(lines, "\n"), "\n")
 	if strings.TrimSpace(notes) == "" {
 		return "", fmt.Errorf("v%s's section is empty", version)
+	}
+	// make release-prep marks what the maintainer still has to write.
+	if strings.Contains(notes, "TODO(release-prep)") {
+		return "", fmt.Errorf("v%s's section still has TODO(release-prep) marks: write what they ask for", version)
 	}
 	return notes + "\n", nil
 }

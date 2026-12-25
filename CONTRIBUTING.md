@@ -273,9 +273,25 @@ A change to how a controller behaves comes with:
 
 Maintainers release through a pull request that bumps `version` and `appVersion` in `helm/kflare/Chart.yaml`, adds the
 release's section to [CHANGELOG.md](CHANGELOG.md) and runs `make helm`. The version follows
-[Versioning and support](docs/versioning.md#release-versions): a minor release when Unreleased lists a breaking
-change, a patch release otherwise. Unreleased's "Breaking changes" stay under that heading in the release's section,
-where the CRD check finds them until the tag exists. Merging it releases that version:
+[Versioning and support](docs/versioning.md#release-versions): a patch or a minor release, but a minor release when
+Unreleased lists a breaking change or a deprecation. Unreleased's "Breaking changes" stay under that heading in the
+release's section, where the CRD check finds them until the tag exists.
+
+`make release-prep VERSION=X.Y.Z` makes those edits in your working tree (`hack/releaseprep`). It moves Unreleased's
+entries into the release's section, below the opening paragraph, upgrade command and "Upgrading from" that each
+release's section has, and above the last release's "Known limitations"; sets `version`, `appVersion`, the README's
+quickstart and the bug report's placeholder to the version; and runs `make helm`. It refuses an empty Unreleased, and
+any version but the next patch or the next minor release: only the next minor when Unreleased has a
+`### Breaking changes` or a `### Deprecated` heading. Write what its `TODO(release-prep)` marks ask for, what the
+release does and how to upgrade, then review the diff and open the pull request: it commits, tags and pushes nothing.
+`hack/releasenotes` refuses a section that still has a mark, so `make test` fails on one, and so would `Tag release`.
+
+The daily `Unreleased is waiting` workflow keeps one issue of that name open while Unreleased holds an entry that has
+waited too long for a release: more than 7 days under "Security", more than 14 under any other heading, each entry
+dated by the commit of its oldest line (`git blame`). It edits the issue each day while an entry waits, and closes it
+once none does; `go run ./hack/releaseprep -waiting` prints its body.
+
+Merging the release pull request releases that version:
 
 1. The `Tag release` workflow waits for every job of CI, E2E and Live E2E on the merge commit, then tags it `vX.Y.Z`
    and starts the `Release` workflow on the tag. It releases only a merge that changes the version, to one newer than
