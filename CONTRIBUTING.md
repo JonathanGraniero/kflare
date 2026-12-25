@@ -286,9 +286,9 @@ any version but the next patch or the next minor release: only the next minor wh
 release does and how to upgrade, then review the diff and open the pull request: it commits, tags and pushes nothing.
 `hack/releasenotes` refuses a section that still has a mark, so `make test` fails on one, and so would `Tag release`.
 
-The weekly `Unreleased is waiting` workflow keeps one issue of that name open while Unreleased holds an entry that has
+The daily `Unreleased is waiting` workflow keeps one issue of that name open while Unreleased holds an entry that has
 waited too long for a release: more than 7 days under "Security", more than 14 under any other heading, each entry
-dated by the commit of its oldest line (`git blame`). It edits the issue each week while an entry waits, and closes it
+dated by the commit of its oldest line (`git blame`). It edits the issue each day while an entry waits, and closes it
 once none does; `go run ./hack/releaseprep -waiting` prints its body.
 
 Merging the release pull request releases that version:

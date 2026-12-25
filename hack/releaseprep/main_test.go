@@ -9,6 +9,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,6 +204,8 @@ func TestPrepareFilesRefuses(t *testing.T) {
 			patchRefused, nil},
 		{"a patch release with a deprecation", "0.6.4", changelogHead + "\n### Deprecated\n\n- One.\n\n" + v063,
 			patchRefused, nil},
+		{"a patch release with breaking changes in another case", "0.6.4",
+			changelogHead + "\n### Breaking Changes\n\n- One.\n\n" + v063, patchRefused, nil},
 		{"a patch that skips one", "0.6.5", changelogHead + unreleasedBody + v063, nextRelease, nil},
 		{"a minor that skips one", "0.8.0", changelogHead + unreleasedBody + v063, nextRelease, nil},
 		{"a major release", "1.0.0", changelogHead + unreleasedBody + v063, nextRelease, nil},
@@ -262,6 +265,20 @@ func TestPrepareRepository(t *testing.T) {
 			if content == f[name] {
 				t.Errorf("%s: %s is unchanged", v, name)
 			}
+		}
+	}
+}
+
+// TestWrap checks that a line breaks at a space but within a link's text, and
+// that a bracket that opens no link does not keep the rest on one line.
+func TestWrap(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("word ", 23)) // 114 characters
+	for text, want := range map[string][]string{
+		long + " [a link](x.md) after": {long, "  [a link](x.md) after"},
+		"[note] " + long + " and more": {"[note] " + strings.TrimSuffix(long, " word"), "  word and more"},
+	} {
+		if got := wrap(text, "  "); !slices.Equal(got, want) {
+			t.Errorf("wrap(%q) = %q, want %q", text, got, want)
 		}
 	}
 }
@@ -353,6 +370,9 @@ func TestWaiting(t *testing.T) {
 		if strings.Contains(body, notWant) {
 			t.Errorf("the body has %q:\n%s", notWant, body)
 		}
+	}
+	if got := waitingBody(entries[1:2], now.Add(time.Hour)); !strings.Contains(got, "**Security**, 8 days") {
+		t.Errorf("an hour past its 7 days, the body is %q, want 8 days", got)
 	}
 	if got := waitingBody(entries, ago(30).Add(7*day)); got != "" {
 		t.Errorf("a week after the oldest entry, the body is %q, want none", got)

@@ -3,11 +3,12 @@ name: Unreleased is waiting
 # Keeps one issue open while CHANGELOG.md's Unreleased holds an entry that has
 # waited too long for a release: more than 7 days under Security, more than 14
 # under any other heading (hack/releaseprep -waiting, which dates each entry
-# by git blame). It opens the issue, edits it each week while an entry waits,
+# by git blame). It opens the issue, edits it each day while an entry waits,
 # and closes it once none does, as after a release.
 on:
   schedule:
-    - cron: "0 7 * * 1"
+    # Daily: a weekly run could find a Security entry only 13 days on.
+    - cron: "0 7 * * *"
   workflow_dispatch:
 
 permissions:

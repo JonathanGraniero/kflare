@@ -28,7 +28,7 @@ SPDX-License-Identifier: MIT
 // nothing: Unreleased's entries that have been on the branch for more than 7
 // days under "Security", or more than 14 under any heading. An entry's age is
 // that of its oldest line, by the commit that git blame finds for it, which
-// follows a line moved within the file. The weekly Unreleased is waiting
+// follows a line moved within the file. The daily Unreleased is waiting
 // workflow opens, edits or closes the issue from it.
 //
 // Run it from the repository's root.
@@ -159,10 +159,10 @@ func unreleased(changelog string) (lines []string, start, end int, err error) {
 }
 
 // hasHeading reports whether lines hold a "### " heading that starts with
-// title.
+// title, in any case.
 func hasHeading(lines []string, title string) bool {
 	for _, line := range lines {
-		if strings.HasPrefix(line, "### "+title) {
+		if strings.HasPrefix(strings.ToLower(line), strings.ToLower("### "+title)) {
 			return true
 		}
 	}
@@ -357,11 +357,9 @@ func wrap(text, indent string) []string {
 		} else {
 			words = append(words, word)
 		}
-		if strings.Contains(word, "[") {
-			inLink = true
-		}
-		if strings.Contains(word, "](") {
-			inLink = false
+		// The last bracket of a word that has one opens a link's text or ends it.
+		if opened, closed := strings.LastIndex(word, "["), strings.LastIndex(word, "]"); opened != closed {
+			inLink = opened > closed
 		}
 	}
 	var lines []string
@@ -476,10 +474,10 @@ func parseBlame(blame string) (lines []string, times []time.Time, err error) {
 // paragraph.
 func unreleasedEntries(lines []string, times []time.Time) []entry {
 	var (
-		entries       []entry
-		in            bool
-		heading       string
-		afterBreaking = true
+		entries    []entry
+		in         bool
+		heading    string
+		afterBreak = true
 	)
 	for i, line := range lines {
 		if strings.HasPrefix(line, "## ") {
@@ -494,17 +492,17 @@ func unreleasedEntries(lines []string, times []time.Time) []entry {
 		}
 		switch {
 		case strings.HasPrefix(line, "### "):
-			heading, afterBreaking = strings.TrimSpace(strings.TrimPrefix(line, "### ")), true
+			heading, afterBreak = strings.TrimSpace(strings.TrimPrefix(line, "### ")), true
 		case strings.TrimSpace(line) == "":
-			afterBreaking = true
-		case len(entries) == 0 || strings.HasPrefix(line, "- ") || afterBreaking && !strings.HasPrefix(line, " "):
+			afterBreak = true
+		case len(entries) == 0 || strings.HasPrefix(line, "- ") || afterBreak && !strings.HasPrefix(line, " "):
 			text := strings.TrimSpace(strings.TrimPrefix(line, "- "))
-			entries, afterBreaking = append(entries, entry{heading: heading, text: text, since: times[i]}), false
+			entries, afterBreak = append(entries, entry{heading: heading, text: text, since: times[i]}), false
 		default:
 			if last := &entries[len(entries)-1]; times[i].Before(last.since) {
 				last.since = times[i]
 			}
-			afterBreaking = false
+			afterBreak = false
 		}
 	}
 	return entries
@@ -516,7 +514,7 @@ func waitingBody(entries []entry, now time.Time) string {
 	var b strings.Builder
 	for _, e := range entries {
 		limit := entryLimit
-		if e.heading == "Security" {
+		if strings.EqualFold(e.heading, "Security") {
 			limit = securityLimit
 		}
 		age := now.Sub(e.since)
@@ -527,7 +525,8 @@ func waitingBody(entries []entry, now time.Time) string {
 		if heading == "" {
 			heading = "Unreleased"
 		}
-		fmt.Fprintf(&b, "- **%s**, %d days, since %s: %s\n", heading, int(age/day),
+		// A day begun counts, so that no entry past its limit shows the limit.
+		fmt.Fprintf(&b, "- **%s**, %d days, since %s: %s\n", heading, (age+day-1)/day,
 			e.since.UTC().Format(time.DateOnly), e.text)
 	}
 	if b.Len() == 0 {
@@ -536,6 +535,6 @@ func waitingBody(entries []entry, now time.Time) string {
 	return fmt.Sprintf("CHANGELOG.md's Unreleased holds entries that have waited longer for a release than they "+
 		"should: more than %d days for one under Security, %d for any other.\n\n%s\nPrepare the release with "+
 		"`make release-prep VERSION=X.Y.Z`, as CONTRIBUTING.md's Releasing says. The Unreleased is waiting "+
-		"workflow edits this issue every week while an entry waits, and closes it once none does.\n",
+		"workflow edits this issue every day while an entry waits, and closes it once none does.\n",
 		securityLimit/day, entryLimit/day, b.String())
 }
