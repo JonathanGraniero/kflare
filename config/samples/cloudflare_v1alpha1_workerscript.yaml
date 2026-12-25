@@ -18,7 +18,7 @@ spec:
     };
   bindings:
     - name: GREETING
-      plainText: Hello
+      text: Hello
     - name: API_KEY               # read from Secret example-worker-secrets, key api-key
       secretKeyRef:
         name: example-worker-secrets

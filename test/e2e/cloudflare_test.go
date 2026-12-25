@@ -652,7 +652,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 					Script:            &script,
 					CompatibilityDate: "2024-09-23",
 					Bindings: []cloudflarev1alpha1.WorkerBinding{
-						{Name: "GREETING", PlainText: &greeting},
+						{Name: "GREETING", Text: &greeting},
 						{Name: "CACHE", KVNamespaceRef: &corev1.LocalObjectReference{Name: kvKey.Name}},
 						{Name: "API_KEY", SecretKeyRef: &cloudflarev1alpha1.WorkerKeyReference{
 							Name: workerSecretName, Key: "api-key"}},

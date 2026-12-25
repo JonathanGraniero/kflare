@@ -130,7 +130,7 @@ spec:
     export default { async fetch(request, env) { return new Response(env.GREETING); } };
   bindings:
   - name: GREETING
-    plainText: hello from kflare e2e
+    text: hello from kflare e2e
   - name: CACHE
     kvNamespaceRef:
       name: kv

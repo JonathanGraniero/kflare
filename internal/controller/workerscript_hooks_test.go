@@ -126,6 +126,40 @@ var _ = Describe("WorkerScript hooks", func() {
 			"the same value, in another version of the Secret")
 	})
 
+	It("uploads and hashes the deprecated binding names as the API's names, so a rename uploads nothing", func() {
+		worker := func(bindings ...cloudflarev1alpha1.WorkerBinding) *cloudflarev1alpha1.WorkerScript {
+			return &cloudflarev1alpha1.WorkerScript{Spec: cloudflarev1alpha1.WorkerScriptSpec{
+				WorkerScriptSpecExtras: cloudflarev1alpha1.WorkerScriptSpecExtras{
+					Name: "names", Script: new("export default {}"), Bindings: bindings,
+				},
+			}}
+		}
+		uploaded := func(ws *cloudflarev1alpha1.WorkerScript) (string, fakeWorkerUpload) {
+			refs := map[string]string{}
+			Expect(resolveWorkerUpload(ctx, nil, ws, refs)).To(BeNil())
+			upload, err := readWorkerUpload(ws.Spec.Name, workerUpload(ws, refs))
+			Expect(err).NotTo(HaveOccurred())
+			return refs[workerHashValue], upload
+		}
+		apiHash, apiUpload := uploaded(worker(
+			cloudflarev1alpha1.WorkerBinding{Name: "GREETING", Type: "plain_text", Text: new("hello")},
+			cloudflarev1alpha1.WorkerBinding{Name: "CACHE", Type: "kv_namespace", NamespaceID: new("kv-123")},
+			cloudflarev1alpha1.WorkerBinding{Name: "BUCKET", Type: "r2_bucket", BucketName: new("assets")}))
+		deprecatedHash, deprecatedUpload := uploaded(worker(
+			cloudflarev1alpha1.WorkerBinding{Name: "GREETING", PlainText: new("hello")},
+			cloudflarev1alpha1.WorkerBinding{Name: "CACHE", KVNamespaceID: new("kv-123")},
+			cloudflarev1alpha1.WorkerBinding{Name: "BUCKET", R2BucketName: new("assets")}))
+		Expect(apiUpload.Bindings).To(Equal(map[string]fakeWorkerBinding{
+			"GREETING": {Type: "plain_text", Text: "hello"},
+			"CACHE":    {Type: "kv_namespace", NamespaceID: "kv-123"},
+			"BUCKET":   {Type: "r2_bucket", BucketName: "assets"},
+		}))
+		Expect(deprecatedUpload).To(Equal(apiUpload))
+		Expect(deprecatedHash).To(Equal(apiHash))
+		// The hash earlier releases stored for this Worker: a release that changes it uploads every Worker again.
+		Expect(apiHash).To(Equal("f26c7dde104bb928d0fc0bb9844381e6730192021b569db433819a28a118897b"))
+	})
+
 	Describe("a CloudflareAccount's token Secret", func() {
 		binding := cloudflarev1alpha1.WorkerBinding{Name: "API_KEY",
 			SecretKeyRef: &cloudflarev1alpha1.WorkerKeyReference{Name: secretName, Key: "api-key"}}

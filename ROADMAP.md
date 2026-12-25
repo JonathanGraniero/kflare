@@ -36,7 +36,7 @@ Since v0.3.0 every rule kind is generated from Cloudflare's API description, and
 jurisdiction and storage class, and `WorkerRoute` follows, its manifests unchanged. Since v0.4.0 every kind but
 `CloudflareAccount` runs on a shared reconciler, so they all report conflicts, adopt objects and delete them the same
 way: `IPList`, `Tunnel` and `DNSRecord` are generated too, and a Tunnel can be renamed. `Zone`, `TunnelConfiguration`
-and `WorkerScript` keep hand-written fields on the older SDK. kflare keeps each API token within Cloudflare's rate
+and `WorkerScript` keep hand-written fields. kflare keeps each API token within Cloudflare's rate
 limit, and one account past its limit holds up no other (see
 [Cloudflare's API rate limit](docs/deploy.md#cloudflares-api-rate-limit)). A `CloudflareAccount` can limit which
 namespaces may use it (see
@@ -76,8 +76,8 @@ Before more resource kinds, the work that decides whether kflare can be trusted 
 - **Installations that overlap**: tests where someone relabels a namespace to cross from one installation to the
   other, and where two releases share a leader election ID, then a warning when two scopes overlap
   ([#189](https://github.com/JonathanGraniero/kflare/issues/189))
-- **`WorkerScript`**: kflare cannot read a Worker back yet, which keeps `WorkerScript` from being observed. Its binding
-  field names need a decision before any kind can become `v1beta1`
+- **`WorkerScript`**: kflare cannot read a Worker back yet, which keeps `WorkerScript` from being observed. Its
+  bindings take Cloudflare's field names, and the old names are deprecated until v0.8.0 at the earliest
   ([#194](https://github.com/JonathanGraniero/kflare/issues/194))
 
 ### More resource kinds

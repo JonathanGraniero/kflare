@@ -420,12 +420,11 @@ draft entry showed that kflare-gen refused all six, so it took the capabilities 
    annotations (#119); PRs 7, 8 and 11 to 20 ship later. On 2026-10-30, when the user asked for v0.4.0: it carries what
    #125 did of PRs 7 to 20 (`docs/release-v0.4.0`), and the rest of rows 15 to 20 ship later
 
-**Open, for the user (2026-10-30):** they expect v0.4.0's to be the last breaking CRD changes. Decision 2 above says
-field names follow the API, and rows 16, 18 and 20 are still to do. Zone's and TunnelConfiguration's fields already take
-v7's names (`plan` and `defaultService` are kflare's own, and would stay in their extras), but WorkerScript's bindings
-do not: `plainText`, `kvNamespaceID` and `r2BucketName` against the API's `text`, `namespace_id` and `bucket_name`, with
-a `type` that kflare infers. Row 20 as planned would break them, so it needs a decision before it starts: keep those
-names as an exception to decision 2, or ship one more breaking change
+**Decided (the user, 2026-12-17, #194):** WorkerScript's binding names follow decision 2 without breaking manifests
+(#194's option 3). Its bindings take the API's names, `text`, `namespaceID` and `bucketName`, with an optional `type`
+that must match the source, and keep `plainText`, `kvNamespaceID` and `r2BucketName` as deprecated names until v0.8.0
+at the earliest, with CEL rules refusing a binding that sets both. Zone's and TunnelConfiguration's fields already take
+v7's names (`plan` and `defaultService` are kflare's own, and would stay in their extras)
 
 `CloudflareAccount` is not a Cloudflare object: it holds the API token kflare calls Cloudflare with, as a provider
 configuration does, and no part of Cloudflare's API describes it. It is the one kind kflare-gen has nothing to generate
@@ -457,7 +456,7 @@ say it, into a hook. The later capabilities are sketched only; each is planned i
 | 17 | to do | CRUD kinds whose account is a body param and whose ID is a param |
 | 18 | hooked in `feat/generate-remaining-kinds` | `Zone` on the shared CRUD reconciler, its hooks' calls on v7 since #134; generated from v7 to do, once a zone's creation can be verified |
 | 19 | to do | Uploads (a Worker's modules and bindings) |
-| 20 | hooked in `feat/generate-remaining-kinds` | `WorkerScript` on the shared CRUD reconciler, its hooks' calls on v7 since #134; generated from v7 to do |
+| 20 | hooked in `feat/generate-remaining-kinds` | `WorkerScript` on the shared CRUD reconciler, its hooks' calls on v7 since #134, its bindings on the API's names with the old ones deprecated (#194, option 3); generated from v7 to do |
 | 21 | `docs/release-v0.3.0` | v0.3.0's notes, for PRs 1 to 4: every field change, with manifests before and after |
 | 22 | a release branch per release | The notes of the releases that carry PRs 5 to 20: every field change, as in v0.3.0's |
 

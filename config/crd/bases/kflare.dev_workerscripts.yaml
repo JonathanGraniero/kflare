@@ -84,12 +84,17 @@ spec:
                 items:
                   description: |-
                     WorkerBinding exposes one value or resource to the Worker under Name.
-                    Exactly one source must be set.
+                    Exactly one source must be set. plainText, kvNamespaceID and r2BucketName
+                    are deprecated names of text, namespaceID and bucketName (#194).
                   properties:
-                    kvNamespaceID:
+                    bucketName:
                       description: |-
-                        KVNamespaceID binds a Workers KV namespace by ID. Prefer
-                        kvNamespaceRef for namespaces managed by kflare.
+                        BucketName binds an R2 bucket by name. Prefer r2BucketRef for buckets
+                        managed by kflare.
+                      minLength: 1
+                      type: string
+                    kvNamespaceID:
+                      description: KVNamespaceID is the deprecated name of namespaceID.
                       minLength: 1
                       type: string
                     kvNamespaceRef:
@@ -113,14 +118,18 @@ spec:
                       description: Name of the binding, as seen by the Worker (env.NAME).
                       pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                       type: string
+                    namespaceID:
+                      description: |-
+                        NamespaceID binds a Workers KV namespace by ID. Prefer kvNamespaceRef
+                        for namespaces managed by kflare.
+                      minLength: 1
+                      type: string
                     plainText:
-                      description: PlainText binds a plain text value.
+                      description: PlainText is the deprecated name of text.
                       minLength: 1
                       type: string
                     r2BucketName:
-                      description: |-
-                        R2BucketName binds an R2 bucket by name. Prefer r2BucketRef for
-                        buckets managed by kflare.
+                      description: R2BucketName is the deprecated name of bucketName.
                       minLength: 1
                       type: string
                     r2BucketRef:
@@ -158,15 +167,46 @@ spec:
                       - key
                       - name
                       type: object
+                    text:
+                      description: Text binds a plain text value.
+                      minLength: 1
+                      type: string
+                    type:
+                      description: |-
+                        Type is the binding's type, as Cloudflare names it. Optional: kflare
+                        infers it from the source, and refuses a type that does not match it.
+                      enum:
+                      - plain_text
+                      - secret_text
+                      - kv_namespace
+                      - r2_bucket
+                      type: string
                   required:
                   - name
                   type: object
                   x-kubernetes-validations:
-                  - message: exactly one of plainText, secretKeyRef, kvNamespaceRef,
-                      kvNamespaceID, r2BucketRef or r2BucketName must be set
-                    rule: '[has(self.plainText), has(self.secretKeyRef), has(self.kvNamespaceRef),
-                      has(self.kvNamespaceID), has(self.r2BucketRef), has(self.r2BucketName)].filter(x,
+                  - message: exactly one of text, secretKeyRef, kvNamespaceRef, namespaceID,
+                      r2BucketRef or bucketName must be set
+                    rule: '[has(self.text) || has(self.plainText), has(self.secretKeyRef),
+                      has(self.kvNamespaceRef), has(self.namespaceID) || has(self.kvNamespaceID),
+                      has(self.r2BucketRef), has(self.bucketName) || has(self.r2BucketName)].filter(x,
                       x).size() == 1'
+                  - message: 'set text only: plainText is its deprecated name'
+                    rule: '!(has(self.text) && has(self.plainText))'
+                  - message: 'set namespaceID only: kvNamespaceID is its deprecated
+                      name'
+                    rule: '!(has(self.namespaceID) && has(self.kvNamespaceID))'
+                  - message: 'set bucketName only: r2BucketName is its deprecated
+                      name'
+                    rule: '!(has(self.bucketName) && has(self.r2BucketName))'
+                  - message: 'type must match the source: plain_text for text, secret_text
+                      for secretKeyRef, kv_namespace for kvNamespaceRef or namespaceID,
+                      r2_bucket for r2BucketRef or bucketName'
+                    rule: '!has(self.type) || (self.type == ''plain_text'' ? has(self.text)
+                      || has(self.plainText) : self.type == ''secret_text'' ? has(self.secretKeyRef)
+                      : self.type == ''kv_namespace'' ? has(self.kvNamespaceRef) ||
+                      has(self.namespaceID) || has(self.kvNamespaceID) : has(self.r2BucketRef)
+                      || has(self.bucketName) || has(self.r2BucketName))'
                 maxItems: 64
                 type: array
                 x-kubernetes-list-map-keys:

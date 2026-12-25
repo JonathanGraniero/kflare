@@ -75,14 +75,30 @@ type WorkerKeyReference struct {
 }
 
 // WorkerBinding exposes one value or resource to the Worker under Name.
-// Exactly one source must be set.
-// +kubebuilder:validation:XValidation:rule="[has(self.plainText), has(self.secretKeyRef), has(self.kvNamespaceRef), has(self.kvNamespaceID), has(self.r2BucketRef), has(self.r2BucketName)].filter(x, x).size() == 1",message="exactly one of plainText, secretKeyRef, kvNamespaceRef, kvNamespaceID, r2BucketRef or r2BucketName must be set"
+// Exactly one source must be set. plainText, kvNamespaceID and r2BucketName
+// are deprecated names of text, namespaceID and bucketName (#194).
+// +kubebuilder:validation:XValidation:rule="[has(self.text) || has(self.plainText), has(self.secretKeyRef), has(self.kvNamespaceRef), has(self.namespaceID) || has(self.kvNamespaceID), has(self.r2BucketRef), has(self.bucketName) || has(self.r2BucketName)].filter(x, x).size() == 1",message="exactly one of text, secretKeyRef, kvNamespaceRef, namespaceID, r2BucketRef or bucketName must be set"
+// +kubebuilder:validation:XValidation:rule="!(has(self.text) && has(self.plainText))",message="set text only: plainText is its deprecated name"
+// +kubebuilder:validation:XValidation:rule="!(has(self.namespaceID) && has(self.kvNamespaceID))",message="set namespaceID only: kvNamespaceID is its deprecated name"
+// +kubebuilder:validation:XValidation:rule="!(has(self.bucketName) && has(self.r2BucketName))",message="set bucketName only: r2BucketName is its deprecated name"
+// +kubebuilder:validation:XValidation:rule="!has(self.type) || (self.type == 'plain_text' ? has(self.text) || has(self.plainText) : self.type == 'secret_text' ? has(self.secretKeyRef) : self.type == 'kv_namespace' ? has(self.kvNamespaceRef) || has(self.namespaceID) || has(self.kvNamespaceID) : has(self.r2BucketRef) || has(self.bucketName) || has(self.r2BucketName))",message="type must match the source: plain_text for text, secret_text for secretKeyRef, kv_namespace for kvNamespaceRef or namespaceID, r2_bucket for r2BucketRef or bucketName"
 type WorkerBinding struct {
 	// Name of the binding, as seen by the Worker (env.NAME).
 	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
 	Name string `json:"name"`
 
-	// PlainText binds a plain text value.
+	// Type is the binding's type, as Cloudflare names it. Optional: kflare
+	// infers it from the source, and refuses a type that does not match it.
+	// +kubebuilder:validation:Enum=plain_text;secret_text;kv_namespace;r2_bucket
+	// +optional
+	Type string `json:"type,omitempty"`
+
+	// Text binds a plain text value.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Text *string `json:"text,omitempty"`
+
+	// PlainText is the deprecated name of text.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	PlainText *string `json:"plainText,omitempty"`
@@ -99,8 +115,13 @@ type WorkerBinding struct {
 	// +optional
 	KVNamespaceRef *corev1.LocalObjectReference `json:"kvNamespaceRef,omitempty"`
 
-	// KVNamespaceID binds a Workers KV namespace by ID. Prefer
-	// kvNamespaceRef for namespaces managed by kflare.
+	// NamespaceID binds a Workers KV namespace by ID. Prefer kvNamespaceRef
+	// for namespaces managed by kflare.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	NamespaceID *string `json:"namespaceID,omitempty"`
+
+	// KVNamespaceID is the deprecated name of namespaceID.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	KVNamespaceID *string `json:"kvNamespaceID,omitempty"`
@@ -111,8 +132,13 @@ type WorkerBinding struct {
 	// +optional
 	R2BucketRef *corev1.LocalObjectReference `json:"r2BucketRef,omitempty"`
 
-	// R2BucketName binds an R2 bucket by name. Prefer r2BucketRef for
-	// buckets managed by kflare.
+	// BucketName binds an R2 bucket by name. Prefer r2BucketRef for buckets
+	// managed by kflare.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	BucketName *string `json:"bucketName,omitempty"`
+
+	// R2BucketName is the deprecated name of bucketName.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	R2BucketName *string `json:"r2BucketName,omitempty"`
