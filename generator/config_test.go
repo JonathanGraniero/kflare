@@ -51,6 +51,11 @@ func TestLoadConfig(t *testing.T) {
 		t.Errorf("loadConfig of a zone's kind with a reference: %+v, %v", cfg, err)
 	}
 
+	cfg, err = loadConfig(writeConfig(t, validConfig+"v1beta1: [KVNamespace]\n"))
+	if err != nil || len(cfg.V1beta1) != 1 || cfg.V1beta1[0] != "KVNamespace" {
+		t.Errorf("loadConfig of a kind also served as v1beta1: %+v, %v", cfg, err)
+	}
+
 	if _, err := loadConfig(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
 		t.Error("loadConfig of a missing file: err = nil")
 	}
@@ -73,6 +78,10 @@ func TestLoadConfigRefuses(t *testing.T) {
 		{"an unknown key", validConfig + "    colour: blue\n", "unknown field"},
 		{"no kinds", "kinds: []\n", "no kinds"},
 		{"a kind listed twice", validConfig + strings.TrimPrefix(validConfig, "kinds:\n"), "listed twice"},
+		{"v1beta1 for a kind no entry generates", validConfig + "v1beta1: [DNSRecord]\n",
+			"v1beta1[0]: no entry generates DNSRecord"},
+		{"v1beta1 listing a kind twice", validConfig + "v1beta1: [KVNamespace, KVNamespace]\n",
+			"v1beta1[1]: KVNamespace is listed twice"},
 		{"a kind that is not a Go name", replace("kind: KVNamespace", "kind: kv-namespace"), "not a Go type name"},
 		{"a service without a type", replace("service: kv.NamespaceService", "service: kv"), "not <package>.<type>"},
 		{"a service ending in a dot", replace("service: kv.NamespaceService", "service: kv."), "not <package>.<type>"},

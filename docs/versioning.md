@@ -147,6 +147,10 @@ ready when a kind meets the rest: kflare's code generator writing a kind's `v1be
 CRD, the rewrite of stored resources, and an upgrade test that runs the rewrite and then rolls back a release. The
 conversion webhook's work starts when a beta kind first needs a change that it cannot take in place.
 
+The first part is in place: the code generator serves a kind as both versions, `v1alpha1` stored, once
+`generator/generator.yaml` lists it under `v1beta1`, which it does for no kind yet. The rewrite and its upgrade test
+come next.
+
 ## How changes are announced
 
 Each release has a section in [CHANGELOG.md](../CHANGELOG.md), which is also its GitHub release's notes and its

@@ -32,6 +32,11 @@ type config struct {
 	// fields and calls are hand-written. Each is a step on the way to a
 	// kindConfig: see hookedKindConfig.
 	HookedKinds []hookedKindConfig `json:"hookedKinds,omitempty"`
+	// V1beta1 names the kinds, of any shape, whose CRDs also serve v1beta1,
+	// with their v1alpha1 schema: the API server converts between the two by
+	// changing apiVersion alone (the None strategy), and stores v1alpha1
+	// (docs/versioning.md, How a kind graduates).
+	V1beta1 []string `json:"v1beta1,omitempty"`
 }
 
 // hookedKindConfig is a kind whose spec and calls cloudflare-go v7 cannot give
@@ -394,6 +399,14 @@ func (c *config) validate() error {
 	for i, k := range c.SettingsKinds {
 		if err := check("settingsKinds", i, k.Kind, k.validate()); err != nil {
 			return err
+		}
+	}
+	for i, kind := range c.V1beta1 {
+		if !seen[kind] {
+			return fmt.Errorf("v1beta1[%d]: no entry generates %s", i, kind)
+		}
+		if slices.Index(c.V1beta1, kind) < i {
+			return fmt.Errorf("v1beta1[%d]: %s is listed twice", i, kind)
 		}
 	}
 	return nil
