@@ -1192,6 +1192,9 @@ its entry, the generated output, a live e2e spec, an upgrade manifest and one kf
 - kflare-gen fix: `min_tls_version`'s enum, `1.0` to `1.3`, went into the marker bare, which controller-gen reads as
   numbers (the CRD held `1` and refused the string `"1.2"`). A string field's enum whose values read as numbers or
   bools is now quoted (`enumMarkerValues`); no committed kind had one
+- Settings added after the first sync (found in review, 2026-12-20): a read covers only the settings the spec sets, so
+  one added later skipped the adoption check, and a deletion reset it. Status now records the IDs it checked, before
+  the write (`unrecordedSettings`); adoption stays per resource, as on the first sync, not per setting
 - Live e2e spec: it checks that `always_use_https`, `min_tls_version` and `security_level` hold their defaults, writes
   `alwaysUseHTTPS: "on"` and `minTLSVersion: "1.2"`, then in place `minTLSVersion: "1.1"` and `securityLevel: high`.
   The all-at-once deletion spec checks the three are back at their defaults, and the suite's cleanup writes them back

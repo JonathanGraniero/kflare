@@ -709,15 +709,17 @@ Things to know before pointing kflare at existing infrastructure:
   configured outside kflare, so a ManagedTransform takes it over only with an adoption policy. Deleting it turns all of
   the zone's managed transforms off, unless it adopted them or the retain policy is set. Free zones have six
   transforms; `GET /zones/{zone_id}/managed_headers` lists those a zone has.
-- **Zone settings.** A `ZoneSettings` configures its zone's settings, a field each: the SSL/TLS encryption mode
-  (`ssl`), Always Use HTTPS, the minimum TLS version, HSTS (`securityHeader`), caching, security level and the rest
-  that a Free zone can edit. It writes only the settings it sets, and leaves the others as they are. One ZoneSettings
-  configures a zone, as with a ManagedTransform: another one reports `AlreadyConfigured`, and a zone where any setting
-  it sets holds another value than Cloudflare's default counts as configured outside kflare, taken over only with an
-  adoption policy. Deleting it writes each setting it sets back to Cloudflare's default, unless it adopted them or the
-  retain policy is set; for `ssl`, that hands the mode back to Automatic SSL/TLS (`ssl_automatic_mode: auto`), which
-  picks the mode again in its own time. Settings a Free zone cannot change (Polish, Mirage, HTTP/2, `flatten_all` and
-  others) are left out; docs/design-notes.md lists each with Cloudflare's answer.
+- **Zone settings.** A `ZoneSettings` configures its zone's settings, a field each: the SSL/TLS encryption mode (`ssl`),
+  Always Use HTTPS, the minimum TLS version, HSTS (`securityHeader`), caching, security level and the rest that a Free
+  zone can edit. It writes only the settings it sets, and leaves the others as they are. One ZoneSettings configures a
+  zone, as with a ManagedTransform: another one reports `AlreadyConfigured`, and a zone where any setting it sets holds
+  another value than Cloudflare's default counts as configured outside kflare, taken over only with an adoption policy.
+  That goes for a setting you add later too. Deleting it writes each setting it sets back to Cloudflare's default,
+  `securityHeader` with all of its fields, unless it adopted them or the retain policy is set; for `ssl`, that hands the
+  mode back to Automatic SSL/TLS (`ssl_automatic_mode: auto`), which picks the mode again in its own time. Cloudflare
+  turns `developmentMode` off by itself after 3 hours, and kflare turns it on again at its next drift check for as long
+  as the spec says `"on"`: take it out once you are done. Settings a Free zone cannot change (Polish, Mirage, HTTP/2,
+  `flatten_all` and others) are left out; docs/design-notes.md lists each with Cloudflare's answer.
 - **Immutable fields.** Names and references (`spec.name`, `accountRef`, `zoneRef`, DNS `type`, ...) cannot be
   changed. Create a new resource instead.
 

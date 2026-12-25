@@ -89,7 +89,7 @@ var testZoneSettingsKind = settingsKind[TestZoneSettingsAPI]{
 		return writeSettingsByID(ctx, settingsNamed(testZoneSettingsWrites(obj.(*cloudflarev1alpha1.TestZoneSettings).Spec), ids), testZoneSettingsEdit(api, zoneID))
 	},
 	reset: func(ctx context.Context, api TestZoneSettingsAPI, zoneID string, obj settingsObject) error {
-		return writeSettingsByID(ctx, testZoneSettingsResets(obj.(*cloudflarev1alpha1.TestZoneSettings).Spec), testZoneSettingsEdit(api, zoneID))
+		return writeSettingsByID(ctx, settingsNamed(testZoneSettingsResets(obj.(*cloudflarev1alpha1.TestZoneSettings).Spec), obj.GetSettingsStatus().CloudflareMetadata.Settings), testZoneSettingsEdit(api, zoneID))
 	},
 	desired: func(obj settingsObject) ([]byte, error) {
 		return settingsByIDJSON(testZoneSettingsWrites(obj.(*cloudflarev1alpha1.TestZoneSettings).Spec), testZoneSettingsBody)

@@ -9,7 +9,6 @@ package e2e
 import (
 	"context"
 	"encoding/json"
-	"strings"
 
 	"github.com/cloudflare/cloudflare-go/v7/d1"
 	"github.com/cloudflare/cloudflare-go/v7/dns"
@@ -214,10 +213,15 @@ func (api *cloudflareAPI) zoneSettings(ctx context.Context, zoneID string) map[s
 // runs after the specs, whether or not they passed.
 func cleanupZoneSettings(ctx context.Context, api *cloudflareAPI, zoneID string) {
 	for id, value := range e2eZoneSettings {
+		var text string
+		if err := json.Unmarshal([]byte(value), &text); err != nil {
+			GinkgoWriter.Printf("cleanup: zone setting %s is not a string, which is all this writes back: %v\n", id, err)
+			continue
+		}
 		var params zones.SettingEditParams
 		params.ZoneID.Value, params.ZoneID.Present = zoneID, true
 		var body zones.SettingEditParamsBodyValue
-		body.Value.Value, body.Value.Present = shared.UnionString(strings.Trim(value, `"`)), true
+		body.Value.Value, body.Value.Present = shared.UnionString(text), true
 		params.Body = body
 		if _, err := api.settings.Edit(ctx, id, params); err != nil {
 			GinkgoWriter.Printf("cleanup: writing zone setting %s back: %v\n", id, err)

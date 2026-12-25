@@ -397,7 +397,7 @@ reconcile failed before it recorded its object.
 | `R2Bucket` | The bucket named `spec.name` in `spec.jurisdiction` (names are unique per account and jurisdiction) unless another R2Bucket in that jurisdiction for the same Cloudflare account manages it, in which case it reports `NameConflict` and retries every minute. An adopted bucket keeps its location, and takes the spec's storage class; `spec.locationHint` only applies when kflare creates the bucket. |
 | `WorkerRoute` | The route with the same pattern in the zone (patterns are unique per zone) unless another WorkerRoute for the same Cloudflare zone manages it, through any Zone, in which case the WorkerRoute reports `PatternConflict` and retries every minute. An adopted route takes the spec's Worker, or none. |
 | `CustomHostname` | The custom hostname with the same hostname in the zone (hostnames are unique per zone), found with Cloudflare's `hostname.exact` filter, unless another CustomHostname for the same Cloudflare zone manages it, through any Zone, in which case the CustomHostname reports `HostnameConflict` and retries every minute. An adopted custom hostname takes the spec's origin and certificate settings: one whose certificate differs gets the spec's `ssl` object, which restarts its validation. |
-| `ZoneSettings` | The zone's settings, when any setting the spec sets holds another value than Cloudflare's default (for `ssl`, when `ssl_automatic_mode` is not `auto`) and this ZoneSettings did not write it. Adopting them leaves the settings the spec does not set as they are. Several ZoneSettings for one Cloudflare zone share it as ManagedTransforms do. |
+| `ZoneSettings` | The zone's settings, when any setting the spec sets holds another value than Cloudflare's default (for `ssl`, when `ssl_automatic_mode` is not `auto`) and this ZoneSettings did not write it. A setting the spec adds after the first sync is checked the same way: `status.cloudflareMetadata.settings` lists those already checked, and adopting one makes the whole resource adopted. Adopting them leaves the settings the spec does not set as they are. Several ZoneSettings for one Cloudflare zone share it as ManagedTransforms do. |
 | `ManagedTransform` | The zone's managed transforms, when any of them is on and this ManagedTransform did not turn it on: a zone with all of them off counts as none. Adopting them leaves the transforms the spec does not list as they are. When several ManagedTransforms point at one Cloudflare zone, across namespaces, the one that configures it keeps it, and otherwise the oldest takes it; the others report `AlreadyConfigured` and check again every minute. |
 | `WAFCustomRule`, `RateLimitRule`, `ManagedRuleset`, `TransformRule`, `RedirectRule`, `CacheRule`, `ConfigurationRule`, `OriginRule` | Nothing, whatever the policy. A rule is kflare's only if it carries the ref kflare derives for the resource (see [Rules](#rules)); rules created outside kflare are never touched. A zone deploys a managed ruleset at most once, so while a rule kflare does not manage deploys it, the ManagedRuleset reports `RulesetConflict` and checks again every minute. |
 
@@ -652,12 +652,18 @@ and kflare-gen generates them from cloudflare-go v7's service for the product: t
   takes them over only as its adoption policy allows (see [Adoption and ownership](#adoption-and-ownership)). A zone
   nobody has configured has all of its managed transforms off, and each setting at Cloudflare's default (the entry's
   `unconfigured` values in `generator/generator.yaml`).
+- A ZoneSettings reads only the settings its spec sets, so its status records their IDs
+  (`status.cloudflareMetadata.settings`) before it writes any. A setting that is not recorded, because the spec adds it
+  later or sets it again after leaving it out, is checked like the first ones: at another value than Cloudflare's
+  default it takes the adoption policy, and until then the resource reports `AlreadyExists` and writes nothing. Adopting
+  it makes the whole resource adopted, so deleting it then keeps every setting.
 - kflare compares what the spec sets with Cloudflare's copy, as JSON, and writes only when they differ. What the spec
   leaves out is not compared: a ManagedTransform lists transforms by ID, and those it does not list keep their state,
   whoever turned them on.
 - Deleting the resource that configures the zone resets the settings with the product's reset: for managed transforms,
   all of them off, those the spec did not list included. Zone settings have no reset of their own: kflare writes each
-  setting the spec sets back to its default, and `ssl` by handing the mode back to Automatic SSL/TLS
+  setting the spec sets and status records back to its default, an object setting (`securityHeader`, `nel`) with all of
+  its fields, and `ssl` by handing the mode back to Automatic SSL/TLS
   (`ssl_automatic_mode: auto`), which picks it again in its own time. A resource that adopted the settings, or whose
   deletion policy is `retain`, leaves them as they are.
 - Cloudflare lists only the managed transforms a zone's plan has (six on a Free zone), and its documentation says it
@@ -917,8 +923,8 @@ Per-resource details:
   not list included. One that adopted them leaves them as they are, unless its deletion policy says `delete`, and one
   that does not configure the zone (`AlreadyConfigured`) changes nothing.
 - **ZoneSettings** deletion writes each setting its spec sets back to Cloudflare's default, and `ssl_automatic_mode`
-  back to `auto` for `ssl`; the settings it did not set stay. Adopting and `AlreadyConfigured` work as for a
-  ManagedTransform.
+  back to `auto` for `ssl`; the settings it did not set stay, and so does one it reports `AlreadyExists` for. Adopting
+  and `AlreadyConfigured` work as for a ManagedTransform.
 - **IPList** deletion deletes the list. Cloudflare refuses while a rule uses it (400, code 10041): the IPList keeps its
   finalizer and reports `ListInUse`, checking again every minute, and straight away when a kflare rule that uses it is
   deleted. A rule created outside kflare holds it until that rule changes or the retain policy is set. A renamed

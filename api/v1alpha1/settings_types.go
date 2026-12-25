@@ -29,6 +29,13 @@ type SettingsSpec struct {
 type SettingsCloudflareMetadata struct {
 	// ZoneID is the Cloudflare zone whose settings the resource configures.
 	ZoneID string `json:"zoneID,omitempty"`
+
+	// Settings are, for a kind whose settings go by their IDs, such as
+	// ZoneSettings, the IDs of those the resource configures, recorded before it
+	// writes them. A setting that is not among them is checked for a value set
+	// outside kflare before the resource writes it, and is not reset with it.
+	// +listType=set
+	Settings []string `json:"settings,omitempty"`
 }
 
 // SettingsStatus is the observed state of a resource that configures a

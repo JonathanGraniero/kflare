@@ -442,6 +442,7 @@ type settingsSpecEnv[O settingsObject, A any] struct {
 	replaceSpec        func(name, spec string) error
 	deleteAndReconcile func(name string)
 	configuredOutside  func() string
+	annotate           func(name string, annotations map[string]string)
 }
 
 // differingFields returns the fields a DriftDetected message names.
@@ -607,6 +608,155 @@ func describeSettingsObserve[O settingsObject, A any](e settingsSpecEnv[O, A]) {
 			Expect(err).To(MatchError("unavailable"))
 			Expect(e.ready("any").Reason).To(Equal("APIError"))
 		})
+	})
+}
+
+// describeSettingsRecord covers how a resource knows the settings it wrote for
+// its own. The creating annotation tells, or, for a kind whose settings go by
+// their IDs (settings_byid.go), status, which records them before the write: a
+// read covers only those the spec sets, so each one the spec adds later is
+// checked as the first ones were.
+func describeSettingsRecord[O settingsObject, A any](e settingsSpecEnv[O, A]) {
+	specs, ctx := e.specs, e.ctx
+	if !specs.kind.byID {
+		It("takes settings it wrote and did not record for its own", func() {
+			e.fake().seed(e.zoneID, e.configuredOutside())
+			e.withFinalizer("unrecorded", specs.samples[0].spec,
+				map[string]string{reconciler.CreatingAnnotation: e.zoneID})
+			_, err := e.reconcileOnce("unrecorded")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(e.ready("unrecorded").Reason).To(Equal("Synced"))
+			Expect(e.get("unrecorded").GetAnnotations()).NotTo(HaveKey(reconciler.AdoptedAnnotation))
+
+			By("resetting them with the resource")
+			e.deleteAndReconcile("unrecorded")
+			Expect(e.fake().resets).To(Equal(1))
+		})
+		return
+	}
+
+	It("takes over a setting the spec adds after the first sync only as its adoption policy allows", func() {
+		for i, c := range specs.configured {
+			By(c.what)
+			id, _, _ := strings.Cut(specs.kind.unconfigured[i].path, ".")
+			setting := id
+			for picked, pick := range specs.picks {
+				if pick.path == id {
+					setting = picked
+				}
+			}
+			field := specs.kind.fields[setting]
+			sample := specs.samples[c.sample]
+			var spec, outside map[string]any
+			Expect(json.Unmarshal([]byte(sample.spec), &spec)).To(Succeed())
+			Expect(spec).To(HaveKey(field))
+			delete(spec, field)
+			without, err := json.Marshal(spec)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(json.Unmarshal([]byte(c.settings), &outside)).To(Succeed())
+			// configure sets the setting as c does, outside kflare, next to
+			// what the zone holds.
+			configure := func() {
+				zone := e.fake().snapshot(e.zoneID).(map[string]any)
+				zone[id] = outside[id]
+				data, err := json.Marshal(zone)
+				Expect(err).NotTo(HaveOccurred())
+				e.fake().seed(e.zoneID, string(data))
+			}
+
+			for _, policy := range []string{"", reconciler.AdoptionPolicyAdopt} {
+				name := fmt.Sprintf("added-%d%s", i, policy)
+				e.fake().seed(e.zoneID, specs.unconfigured)
+				e.createSynced(name, string(without))
+				Expect(e.get(name).GetSettingsStatus().CloudflareMetadata.Settings).NotTo(ContainElement(id))
+				configure()
+				before, writes, resets := e.fake().snapshot(e.zoneID), len(e.fake().writes), e.fake().resets
+				Expect(e.replaceSpec(name, sample.spec)).To(Succeed())
+				_, err = e.reconcileOnce(name)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(e.ready(name).Reason).To(Equal(reasonAlreadyExists))
+				Expect(e.ready(name).Message).To(ContainSubstring(field))
+				Expect(e.fake().writes).To(HaveLen(writes))
+				Expect(e.fake().snapshot(e.zoneID)).To(Equal(before))
+
+				if policy == "" {
+					By("resetting the settings it configures with it, and not that one")
+					e.deleteAndReconcile(name)
+					Expect(e.fake().snapshot(e.zoneID)).To(HaveKeyWithValue(id, outside[id]))
+					e.fake().zones[e.zoneID].(map[string]any)[id] = e.fake().unconfigured.(map[string]any)[id]
+					e.fake().expectUnconfigured(e.zoneID, specs.unconfigured)
+					continue
+				}
+				By("taking it over with the adopt policy, and keeping it when deleted")
+				e.annotate(name, map[string]string{reconciler.AdoptionPolicyAnnotation: policy})
+				_, err = e.reconcileOnce(name)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(e.ready(name).Reason).To(Equal("Synced"))
+				Expect(e.get(name).GetAnnotations()).To(HaveKeyWithValue(reconciler.AdoptedAnnotation, "true"))
+				Expect(e.get(name).GetSettingsStatus().CloudflareMetadata.Settings).To(ContainElement(id))
+				Expect(e.holds(sample.settings)).To(BeTrue())
+				e.deleteAndReconcile(name)
+				Expect(e.fake().resets).To(Equal(resets))
+				Expect(e.holds(sample.settings)).To(BeTrue())
+			}
+		}
+	})
+
+	It("checks a setting again once the spec left it out, and one added to adopted settings", func() {
+		sample := specs.samples[0]
+		e.createSynced("again", sample.spec)
+		Expect(e.replaceSpec("again", "{}")).To(Succeed())
+		_, err := e.reconcileOnce("again")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.ready("again").Reason).To(Equal("Synced"))
+		Expect(e.get("again").GetSettingsStatus().CloudflareMetadata.Settings).To(BeEmpty())
+		e.fake().seed(e.zoneID, e.configuredOutside())
+		// What it adopted before says nothing of what the spec adds.
+		e.annotate("again", map[string]string{reconciler.AdoptedAnnotation: "true"})
+		writes := len(e.fake().writes)
+		Expect(e.replaceSpec("again", sample.spec)).To(Succeed())
+		_, err = e.reconcileOnce("again")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.ready("again").Reason).To(Equal(reasonAlreadyExists))
+		Expect(e.fake().writes).To(HaveLen(writes))
+	})
+
+	It("checks every setting again in another zone than its status records", func() {
+		e.createSynced("moved", specs.samples[0].spec)
+		moved := e.get("moved")
+		moved.GetSettingsStatus().CloudflareMetadata.ZoneID = e.zoneID + "-before"
+		Expect(k8sClient.Status().Update(ctx, moved)).To(Succeed())
+		e.fake().seed(e.zoneID, e.configuredOutside())
+		writes := len(e.fake().writes)
+		_, err := e.reconcileOnce("moved")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.ready("moved").Reason).To(Equal(reasonAlreadyExists))
+		Expect(e.fake().writes).To(HaveLen(writes))
+	})
+
+	It("takes settings the spec adds to an unconfigured zone for its own, even when their first write fails", func() {
+		// The adopt policy creates nothing, but these are settings of a zone
+		// the resource configures already.
+		e.createSynced("adding", "{}")
+		e.annotate("adding", map[string]string{reconciler.AdoptionPolicyAnnotation: reconciler.AdoptionPolicyAdopt})
+		Expect(e.replaceSpec("adding", specs.samples[0].spec)).To(Succeed())
+		e.fake().writeErr = settingsTestError(http.StatusBadRequest, 1004)
+		_, err := e.reconcileOnce("adding")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.ready("adding").Reason).To(Equal("TerminalError"))
+		recorded := e.get("adding").GetSettingsStatus().CloudflareMetadata.Settings
+		Expect(recorded).NotTo(BeEmpty(), "recorded before they are written")
+
+		By("writing them once Cloudflare takes them, though one now holds another value")
+		e.fake().writeErr = nil
+		e.fake().seed(e.zoneID, e.configuredOutside())
+		_, err = e.reconcileOnce("adding")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(e.ready("adding").Reason).To(Equal("Synced"))
+		Expect(e.get("adding").GetAnnotations()).NotTo(HaveKey(reconciler.AdoptedAnnotation))
+		Expect(e.get("adding").GetSettingsStatus().CloudflareMetadata.Settings).To(Equal(recorded))
+		e.deleteAndReconcile("adding")
+		Expect(e.fake().resets).To(Equal(1))
 	})
 }
 
@@ -992,20 +1142,6 @@ func describeSettingsKind[O settingsObject, A any](specs settingsKindSpecs[O, A]
 			}
 		})
 
-		It("takes settings it wrote and did not record for its own", func() {
-			fake.seed(zoneID, configuredOutside())
-			withFinalizer("unrecorded", specs.samples[0].spec,
-				map[string]string{reconciler.CreatingAnnotation: zoneID})
-			_, err := reconcileOnce("unrecorded")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(ready("unrecorded").Reason).To(Equal("Synced"))
-			Expect(get("unrecorded").GetAnnotations()).NotTo(HaveKey(reconciler.AdoptedAnnotation))
-
-			By("resetting them with the resource")
-			deleteAndReconcile("unrecorded")
-			Expect(fake.resets).To(Equal(1))
-		})
-
 		It("reports NotFound with the adopt policy in an unconfigured zone, and writes with adopt-or-create", func() {
 			withFinalizer("adopt-only", specs.samples[0].spec,
 				map[string]string{reconciler.AdoptionPolicyAnnotation: reconciler.AdoptionPolicyAdopt})
@@ -1177,15 +1313,16 @@ func describeSettingsKind[O settingsObject, A any](specs settingsKindSpecs[O, A]
 				fake.seed(zoneID, specs.unconfigured)
 			}
 
-			By("resetting the zone a sync wrote but did not record")
+			By("resetting the zone a sync wrote but did not record, unless the kind records its settings first")
 			withFinalizer("unrecorded", specs.samples[0].spec, map[string]string{reconciler.CreatingAnnotation: zoneID})
 			deleteAndReconcile("unrecorded")
-			Expect(fake.resets).To(Equal(2))
+			resets := map[bool]int{false: 2, true: 1}[specs.kind.byID]
+			Expect(fake.resets).To(Equal(resets))
 
 			By("resetting nothing for a resource that never synced")
 			withFinalizer("never-synced", specs.samples[0].spec, nil)
 			deleteAndReconcile("never-synced")
-			Expect(fake.resets).To(Equal(2))
+			Expect(fake.resets).To(Equal(resets))
 		})
 
 		// reconcilePaused reconciles the resource name, and checks that it made
@@ -1201,12 +1338,15 @@ func describeSettingsKind[O settingsObject, A any](specs settingsKindSpecs[O, A]
 			Expect(ready(name).Reason).To(Equal(reasonPaused))
 		}
 
-		describeSettingsObserve(settingsSpecEnv[O, A]{
+		env := settingsSpecEnv[O, A]{
 			specs: specs, ctx: ctx, zoneID: zoneID, zoneName: zoneName,
 			fake: func() *fakeSettingsStore { return fake }, get: get, ready: ready, holds: holds,
 			withFinalizer: withFinalizer, createSynced: createSynced, reconcileOnce: reconcileOnce,
 			replaceSpec: replaceSpec, deleteAndReconcile: deleteAndReconcile, configuredOutside: configuredOutside,
-		})
+			annotate: annotate,
+		}
+		describeSettingsObserve(env)
+		describeSettingsRecord(env)
 
 		It("calls Cloudflare for nothing from a namespace its account leaves out, and writes its settings once allowed",
 			func() {
