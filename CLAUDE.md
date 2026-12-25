@@ -879,8 +879,9 @@ The issue's decisions went as it proposed: the annotation `kflare.dev/management
 (`feat/generator-singletons`, #92), then the kind (`feat/managed-transform-controller`, #96), verified live on
 2026-10-23. On 2026-10-26 they picked zone settings next, as one `ZoneSettings` kind with a field per setting (not a
 kind per group of settings, nor a generic kind per setting), and OK'd Zone Settings Write on the dev and CI tokens
-(added that day): capability 1 for settings that go by their IDs first (`feat/generator-zone-settings`), then the
-kind. The rest is still proposed, not decided
+(added that day): capability 1 for settings that go by their IDs first (`feat/generator-zone-settings`, #112), then
+the kind (`feat/zone-settings-controller`, 2026-12-20: 36 settings, each probed live with the user's OK). The rest is
+still proposed, not decided
 
 Phase 3's table ([docs/design-notes.md](docs/design-notes.md#phase-3--expanded-api-surface)) ends with the Rules
 kinds. Below is what else this account can build and live-test, checked on
@@ -890,7 +891,7 @@ row also says what kflare-gen needs before it can generate the kind.
 | Candidate | What it manages | Free, on this account | Dev token | What kflare-gen needs first |
 |---|---|---|---|---|
 | `ManagedTransform` (planned above) | the zone's managed request and response headers | ✔ all six, read live | ✔ Managed headers Write, added 2026-10-23 | ✅ the settings kinds (capability 1); generated in `feat/managed-transform-controller` |
-| `ZoneSettings` (one kind, the user's choice on 2026-10-26) | SSL mode, Always Use HTTPS, minimum TLS version, HSTS, and the other settings a zone has | 37 of v7's 67 editable on kflare.dev (read 2026-10-26), each to probe | ✔ Zone Settings Write, added 2026-10-26 | ✅ settings by ID (capability 1, `feat/generator-zone-settings`) |
+| `ZoneSettings` (one kind, the user's choice on 2026-10-26) | SSL mode, Always Use HTTPS, minimum TLS version, HSTS, and the other settings a zone has | ✔ 36 of v7.16's 68, each written live (2026-12-20) | ✔ Zone Settings Write, added 2026-10-26 | ✅ settings by ID (capability 1, `feat/generator-zone-settings`); generated in `feat/zone-settings-controller` |
 | `Queue` | a Workers queue (consumers later) | ✔ probe queue created and deleted | ✔ Queues Write | `SinglePage` lists: the shared CRUD reconciler pages only `V4PagePaginationArray` |
 | `VectorizeIndex` | a Vectorize index | ✔ probe index (dimensions 32 to 1,536) | ✔ Vectorize Write | ✅ objects identified by name (no ID, like R2 buckets; `feat/generate-r2-bucket`) |
 | `TurnstileWidget` | a Turnstile widget | ✔ probe widget | ✔ Turnstile Sites Write | lists of strings in CRUD kinds (domains); the widget's secret written to a Kubernetes Secret; adoption without unique names |
@@ -1337,8 +1338,8 @@ Cross-cutting, from ARCHITECTURE.md's known limitations:
 > hand-written while it writes their types and wiring ([Generate every kind](#generate-every-kind)). Next:
 > [Launch readiness](#launch-readiness) (Phase 3), L1 to L7 in order; L1 is done but for one rerun, L2 to L6 are done:
 > v0.1.0 is released and on ArtifactHub; L7 is on hold. v0.5.0 is the latest release (v0.6.0 is prepared in `docs/release-v0.6.0`).
-> The [Next wave](#next-wave-proposed-2026-10-17) has started: `ManagedTransform`, the first settings kind, is
-> generated and verified live.
+> The [Next wave](#next-wave-proposed-2026-10-17) has started: `ManagedTransform` and `ZoneSettings`, the settings
+> kinds, are generated and verified live.
 > deploy.md's permissions are verified on their own for every kind (ManagedTransform since v0.2.0's live run). Zero
 > Trust still waits on account setup. Items
 > needing a paid plan, add-on or account setup are tracked under

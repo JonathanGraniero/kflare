@@ -352,7 +352,7 @@ var settingsByIDFixtureKind = settingsKind[SettingsByIDFixtureAPI]{
 		return writeSettingsByID(ctx, settingsNamed(settingsByIDFixtureWrites(obj.(*SettingsByIDFixture).Spec), ids), settingsByIDFixtureEdit(api, zoneID))
 	},
 	reset: func(ctx context.Context, api SettingsByIDFixtureAPI, zoneID string, obj settingsObject) error {
-		return writeSettingsByID(ctx, settingsByIDFixtureResets(obj.(*SettingsByIDFixture).Spec), settingsByIDFixtureEdit(api, zoneID))
+		return writeSettingsByID(ctx, settingsNamed(settingsByIDFixtureResets(obj.(*SettingsByIDFixture).Spec), obj.GetSettingsStatus().CloudflareMetadata.Settings), settingsByIDFixtureEdit(api, zoneID))
 	},
 	desired: func(obj settingsObject) ([]byte, error) {
 		return settingsByIDJSON(settingsByIDFixtureWrites(obj.(*SettingsByIDFixture).Spec), settingsByIDFixtureBody)

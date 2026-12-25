@@ -61,7 +61,7 @@ spec:
     - name: zoneWideKinds
       expression: >-
         ['cacherules', 'configurationrules', 'customhostnames', 'managedrulesets', 'managedtransforms',
-        'originrules', 'ratelimitrules', 'redirectrules', 'transformrules', 'wafcustomrules']
+        'originrules', 'ratelimitrules', 'redirectrules', 'transformrules', 'wafcustomrules', 'zonesettings']
     # The labels by which a resource names its Cloudflare object. kflare writes them, and acts on the object a label
     # names: one that names another resource's object would have kflare change or delete that object.
     - name: claimLabels

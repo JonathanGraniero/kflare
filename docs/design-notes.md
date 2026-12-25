@@ -427,6 +427,7 @@ shared machinery once; each rule CRD on top of it is mostly types plus a convers
 | Code generator: `feat/cloudflare-go-v7` … `feat/generator-rule-kinds` (8 PRs) | none: `kflare-gen` and the shared CRUD reconciler; KVNamespace moves onto them; the first new generated kind and the first generated rule kind (see [Code generator](../generator/CLAUDE.md#code-generator-kflare-gen)) | — | ✅ 8 of 8 (`feat/cloudflare-go-v7` … `feat/generator-rule-kinds`); decided 2026-10-13 |
 | `feat/d1-database-controller` | `D1Database` | code generator (PR 6) | ✅ Generated end to end. Free: 10 databases, 500 MB each, 5 GB in total |
 | `feat/managed-transform-controller` | `ManagedTransform` | code generator (settings kinds) | ✅ Generated, the first settings kind. Free: all six transforms, none conflicting |
+| `feat/zone-settings-controller` | `ZoneSettings` | code generator (settings by ID, #112) | ✅ Generated (see [its section](#branch-featzone-settings-controller)). Free: 36 of v7's 68 settings, each written live |
 | `feat/custom-hostname` | `CustomHostname` | code generator (CRUD kinds, hooks) | ✅ Checked live on 2026-12-07 up to `PendingValidation` (see [its section](#branch-featcustom-hostname)). Free: 100 custom hostnames with Cloudflare for SaaS, per Cloudflare's docs |
 | `feat/generator-rule-kinds` | `TransformRule` | code generator (rule kinds) | ✅ Generated, the first rule kind (the code generator's PR 8). Free: 10 rules across its three phases, no regex |
 | `feat/redirect-rule-controller` | `RedirectRule` | code generator (rule kinds) | ✅ Generated. Free: 10 rules ✔, no regex ✔ |
@@ -474,6 +475,7 @@ names; deploy.md uses the dashboard's labels, so look those up when each branch 
 | `ConfigurationRule` | Config Settings Write | ✅ added on `kflare.dev` 2026-10-15; written, updated and deleted by the e2e (run `e9994a`); enough on its own (2026-10-19, see below) |
 | `OriginRule` | Origin Write | ✅ added on `kflare.dev` 2026-10-15; dry runs and ten probe rules written and deleted (2026-10-18); written, updated and deleted by the e2e (run `2748f8`); enough on its own (2026-10-19, see below) |
 | `ManagedTransform` | Managed headers Write | ✅ added on `kflare.dev` to the dev and CI tokens on 2026-10-23, with the user's OK (not a Rulesets endpoint, so no dry run; an empty PATCH was refused on 2026-10-17 with Config Settings Write, which the OpenAPI spec lists for it); written, changed and reset by the e2e (run `3f5c86`, 23 of 27 with the dev token). Checked on its own before v0.2.0: the CI token, holding exactly deploy.md's permissions with Zone Read (read back 2026-10-26: 7 account, 10 zone; not Account Rulesets Read, which Cloudflare's documentation also lists for the PATCH), passed the whole live suite in GitHub Actions (run 40254222769, e2e run `5a099c`, 27 of 27) |
+| `ZoneSettings` | Zone Settings Write, the dashboard's Zone · Zone Settings · Edit | ✅ added on `kflare.dev` to the dev and CI tokens on 2026-10-26, with the user's OK; each setting written and restored with the dev token (2026-12-20) |
 | `IPList` | Account Rule Lists Write (account) | ✅ create, replace and delete verified 2026-10-13; enough on its own |
 | `CustomHostname` | SSL and Certificates Write (the OpenAPI spec's `x-api-token-group` for its create, edit and delete; Read covers its reads); Zone · SSL and Certificates · Edit in the dashboard | ✅ live 2026-12-07 (the CI token, with SSL and Certificates Write) |
 | `D1Database` | D1 Write (account) | ✅ create, read, list and delete verified 2026-10-15; enough on its own (2026-10-15, see below) |
@@ -1152,6 +1154,56 @@ ID and disabled every other one.
 - Not verified live: what Cloudflare does with an ID the zone does not have. deploy.md's permissions were checked on
   their own before v0.2.0 (see Token permissions)
 
+
+#### Branch: `feat/zone-settings-controller`
+**Depends on:** `feat/zone-controller`, the code generator's settings by ID (`feat/generator-zone-settings`, #112)
+**Status:** ✅ Generated; probed live on 2026-12-20
+
+The user picked one `ZoneSettings` kind with a field per setting on 2026-10-26, and #112 built what it needs. Its PR is
+its entry, the generated output, a live e2e spec, an upgrade manifest and one kflare-gen fix.
+
+**ZoneSettings design notes (verified live on `kflare.dev`, 2026-12-19 and 2026-12-20):**
+- Fields are opt-out: 36 of the 68 settings cloudflare-go v7.16.0 reads by ID. Left out, each with its reason in the
+  entry:
+  - Not editable on a Free zone (`editable: false` in `GET /zones/{zone_id}/settings`, or no flag), read 2026-12-19:
+    `advanced_ddos`, `automatic_platform_optimization`, `avif`, `china_network_enabled`, `content_converter`, `http2`,
+    `image_resizing`, `mirage`, `origin_error_page_pass_thru`, `polish`, `prefetch_preload`, `proxy_read_timeout`,
+    `redirects_for_ai_training`, `response_buffering`, `sort_query_string_for_cache`, `transformations`,
+    `transformations_allowed_origins`, `true_client_ip_header`, `webp`; `sha1_support` and `ssl_recommender` cannot
+    even be read (1003)
+  - Editable, but refused when written on 2026-12-20: `cname_flattening` (its only other value, `flatten_all`, 1056
+    "only allowed on paid plans"), `max_upload` (above 100, 1055), `orange_to_orange` (1024) and `waf`, the legacy WAF
+    (1027 "WAF is deprecated for this zone"; ManagedRuleset deploys the managed rulesets)
+  - What kflare-gen cannot write yet: `0rtt` (its ID starts with a digit, so no Go name), `ciphers` (a list), and
+    `aegis`, `origin_h2_max_streams` and `origin_max_http_version`, whose value schemas the OpenAPI spec names
+    `zones_cache-rules_<id>_value`
+  - Not described or not checkable: `webmcp_mcp_url` (no value schema at `API_SCHEMAS_COMMIT`) and `webmcp_packs`
+    (free-form tool-pack names that nothing lists)
+- Unconfigured: `kflare.dev`'s values, read 2026-12-19, every `modified_on` null but those the probes of 2026-10-27
+  wrote and restored. `nel` is on in a zone nobody has configured, though the OpenAPI default says off.
+  `challenge_ttl` and `edge_cache_ttl` are numbers in the spec whose enums hold only whole numbers, so they are
+  integers (`validation.integer`)
+- The probes (2026-12-20, the user's OK): each setting's test value written with the dev token, then the value read
+  before written back; a read of all 41 afterwards matched the snapshot. All but the four above were taken. Writing
+  `ssl` turned `ssl_automatic_mode` `custom`, as on 2026-10-27, but writing `auto` back left `ssl` at the last mode
+  written for more than 40 seconds, where on 2026-10-27 it handed the mode back at once. So only
+  `ssl_automatic_mode` says whether someone configured `ssl` (`pickedBy`, as #112 built it); the probe wrote `ssl`
+  `full`, then `auto`, to leave the zone as found
+- kflare-gen fix: `min_tls_version`'s enum, `1.0` to `1.3`, went into the marker bare, which controller-gen reads as
+  numbers (the CRD held `1` and refused the string `"1.2"`). A string field's enum whose values read as numbers or
+  bools is now quoted (`enumMarkerValues`); no committed kind had one
+- Settings added after the first sync (found in review, 2026-12-20): a read covers only the settings the spec sets, so
+  one added later skipped the adoption check, and a deletion reset it. Status now records the IDs it checked, before
+  the write (`unrecordedSettings`); adoption stays per resource, as on the first sync, not per setting
+- Live e2e spec: it checks that `always_use_https`, `min_tls_version` and `security_level` hold their defaults, writes
+  `alwaysUseHTTPS: "on"` and `minTLSVersion: "1.2"`, then in place `minTLSVersion: "1.1"` and `securityLevel: high`.
+  The all-at-once deletion spec checks the three are back at their defaults, and the suite's cleanup writes them back
+  if the run wrote them and stopped before that. `ssl` stays out of it: Automatic SSL/TLS picks the mode again in its
+  own time
+- Mutations: 129, all caught: each setting written under another ID, each reset and each `unconfigured` value
+  changed, the object settings' fields left out, the CRD's bounds and enums (`min_tls_version`'s `1.0` read as a
+  number among them), the `ssl` pick, the observed fields' names, the Zone dependency, and the enum quoting in
+  kflare-gen
 
 #### Branches: Rules products (`TransformRule`, `RedirectRule`, `CacheRule`, `ConfigurationRule`, `OriginRule`)
 **Depend on:** the code generator's rule kinds (`feat/generator-rule-kinds`); one branch and PR each

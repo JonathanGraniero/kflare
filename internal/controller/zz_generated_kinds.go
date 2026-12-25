@@ -80,6 +80,9 @@ func SetupGeneratedReconcilers(mgr ctrl.Manager) error {
 	if err := (&ZoneReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the Zone controller: %w", err)
 	}
+	if err := (&ZoneSettingsReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the ZoneSettings controller: %w", err)
+	}
 	return nil
 }
 
@@ -139,4 +142,6 @@ var generatedZoneDependents = []dependentKind{
 		func(obj *cloudflarev1alpha1.WorkerRoute) (cloudflarev1alpha1.ZoneReference, string) {
 			return obj.Spec.ZoneRef, routePatternHostname(obj.Spec.Pattern)
 		}),
+	dependents("ZoneSettings", func() client.ObjectList { return &cloudflarev1alpha1.ZoneSettingsList{} },
+		func(obj *cloudflarev1alpha1.ZoneSettings) []string { return []string{obj.Spec.ZoneRef.Name} }),
 }

@@ -117,7 +117,8 @@ var keptEntrypointPhases = []string{
 // zone deploys a managed ruleset at most once, so no rule in the zone may
 // deploy the Free Managed Ruleset already. The ManagedTransform spec turns
 // some of the zone's managed transforms on and then all of them off, so they
-// must all be off before the run.
+// must all be off before the run, and the ZoneSettings spec writes a few zone
+// settings and then back, so nobody may have configured those (e2eZoneSettings).
 //
 // A phase's entry point that the run's rules made is deleted after them, if
 // it is empty then; one the zone already had is left as it is.
@@ -157,13 +158,16 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		rateLimitKey, listKey, listRuleKey, managedKey, d1Key                 client.ObjectKey
 		urlRewriteKey, requestHeadersKey, responseHeadersKey, redirectKey     client.ObjectKey
 		cacheKey, configurationKey, originKey, managedTransformKey            client.ObjectKey
-		customHostnameKey                                                     client.ObjectKey
+		customHostnameKey, zoneSettingsKey                                    client.ObjectKey
 
 		tunnelID, zoneID, recordID, routeID, exclusionID, kvNamespaceID, listID, databaseID string
 		tunnelRecordID                                                                      string
 		// transformsTurnedOn is set once the run may have turned the zone's
 		// managed transforms on, having found them all off.
 		transformsTurnedOn bool
+		// zoneSettingsWritten is set once the run may have written the zone
+		// settings of e2eZoneSettings, having found them unconfigured.
+		zoneSettingsWritten bool
 		// newEntrypointPhases are the phases in which the zone had no entry
 		// point before the run's first rule, so that one found there
 		// afterwards is the run's.
@@ -308,6 +312,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		configurationKey = client.ObjectKey{Namespace: e2eNamespace, Name: "configuration"}
 		originKey = client.ObjectKey{Namespace: e2eNamespace, Name: "origin"}
 		managedTransformKey = client.ObjectKey{Namespace: e2eNamespace, Name: "managed-transform"}
+		zoneSettingsKey = client.ObjectKey{Namespace: e2eNamespace, Name: "zone-settings"}
 		customHostnameKey = client.ObjectKey{Namespace: e2eNamespace, Name: "custom-hostname"}
 
 		DeferCleanup(func() {
@@ -361,6 +366,9 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 				}
 				if transformsTurnedOn {
 					cleanupManagedTransforms(ctx, transforms, zoneID)
+				}
+				if zoneSettingsWritten {
+					cleanupZoneSettings(ctx, cfAPI, zoneID)
 				}
 			}
 			// After the rules: Cloudflare does not delete a list a rule uses.
@@ -1834,6 +1842,40 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 		}, e2eTimeout, e2ePoll).Should(ConsistOf("remove_x-powered-by_header", "add_security_headers"))
 	})
 
+	It("configures zone settings, and changes them in place", func() {
+		if zoneName == "" {
+			Skip("CF_E2E_ZONE is not set")
+		}
+		Expect(cfAPI.zoneSettings(ctx, zoneID)).To(Equal(e2eZoneSettings),
+			"nobody may have configured the zone settings the spec writes: the run writes them back at the end")
+		zoneSettingsWritten = true
+		settings := &cloudflarev1alpha1.ZoneSettings{
+			ObjectMeta: objectMeta(zoneSettingsKey),
+			Spec: cloudflarev1alpha1.ZoneSettingsSpec{
+				SettingsSpec:   cloudflarev1alpha1.SettingsSpec{ZoneRef: corev1.LocalObjectReference{Name: zoneKey.Name}},
+				AlwaysUseHTTPS: "on",
+				MinTLSVersion:  "1.2",
+			},
+		}
+		Expect(k8s.Create(ctx, settings)).To(Succeed())
+		expectReady(zoneSettingsKey, settings, func() []metav1.Condition { return settings.Status.Conditions })
+		Expect(settings.Status.CloudflareMetadata.ZoneID).To(Equal(zoneID))
+		Expect(cfAPI.zoneSettings(ctx, zoneID)).To(Equal(map[string]string{
+			"always_use_https": `"on"`, "min_tls_version": `"1.2"`, "security_level": `"medium"`,
+		}))
+
+		By("lowering the minimum TLS version and raising the security level, in place")
+		patch := client.MergeFrom(settings.DeepCopy())
+		settings.Spec.MinTLSVersion = "1.1"
+		settings.Spec.SecurityLevel = "high"
+		Expect(k8s.Patch(ctx, settings, patch)).To(Succeed())
+		Eventually(func() map[string]string {
+			return cfAPI.zoneSettings(ctx, zoneID)
+		}, e2eTimeout, e2ePoll).Should(Equal(map[string]string{
+			"always_use_https": `"on"`, "min_tls_version": `"1.1"`, "security_level": `"high"`,
+		}))
+	})
+
 	It("deploys the Free Managed Ruleset, updates its overrides in place and then leaves it alone", func() {
 		if zoneName == "" {
 			Skip("CF_E2E_ZONE is not set")
@@ -2005,6 +2047,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			&cloudflarev1alpha1.ConfigurationRule{ObjectMeta: objectMeta(configurationKey)},
 			&cloudflarev1alpha1.OriginRule{ObjectMeta: objectMeta(originKey)},
 			&cloudflarev1alpha1.ManagedTransform{ObjectMeta: objectMeta(managedTransformKey)},
+			&cloudflarev1alpha1.ZoneSettings{ObjectMeta: objectMeta(zoneSettingsKey)},
 			&cloudflarev1alpha1.WAFCustomRule{ObjectMeta: objectMeta(listRuleKey)},
 			&cloudflarev1alpha1.IPList{ObjectMeta: objectMeta(listKey)},
 			&cloudflarev1alpha1.DNSRecord{ObjectMeta: objectMeta(recordKey)},
@@ -2079,6 +2122,7 @@ var _ = Describe("Cloudflare", Ordered, Label("cloudflare"), func() {
 			_, ok = ruleByRef(phaseRules(ctx, cfAPI, zoneID, originPhase), ruleRef("OriginRule", originKey))
 			Expect(ok).To(BeFalse(), "the origin rule was not deleted")
 			Expect(enabledTransforms(ctx, transforms, zoneID)).To(BeEmpty(), "the managed transforms were not turned off")
+			Expect(cfAPI.zoneSettings(ctx, zoneID)).To(Equal(e2eZoneSettings), "the zone settings were not reset")
 			_, err = cfAPI.entrypoint(ctx, zoneID, managedPhase)
 			Expect(cfpkg.IsNotFound(err)).To(BeTrue(),
 				"the managed phase's emptied entry point was not deleted, which leaves Cloudflare's default off: %v", err)

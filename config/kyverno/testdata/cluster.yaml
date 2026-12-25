@@ -27,6 +27,7 @@ spec:
     - ../crd/bases/kflare.dev_workerroutes.yaml
     - ../crd/bases/kflare.dev_workerscripts.yaml
     - ../crd/bases/kflare.dev_zones.yaml
+    - ../crd/bases/kflare.dev_zonesettings.yaml
   resources:
     # The requests' namespaces, which the Kyverno CLI 1.19 reads.
     - {apiVersion: v1, kind: Namespace, metadata: {name: web}}

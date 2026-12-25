@@ -43,6 +43,7 @@ type cloudflareAPI struct {
 	phases         *rulesets.PhaseService
 	rulesets       *rulesets.RulesetService
 	zones          *zones.ZoneService
+	settings       *zones.SettingService
 }
 
 func newCloudflareAPI(token, accountID string) *cloudflareAPI {
@@ -66,6 +67,7 @@ func newCloudflareAPI(token, accountID string) *cloudflareAPI {
 		phases:         rulesets.NewPhaseService(opts...),
 		rulesets:       rulesets.NewRulesetService(opts...),
 		zones:          zones.NewZoneService(opts...),
+		settings:       zones.NewSettingService(opts...),
 	}
 }
 
@@ -178,4 +180,51 @@ func jsonAt(raw json.RawMessage, path ...string) string {
 		raw = object[key]
 	}
 	return string(raw)
+}
+
+// e2eZoneSettings are the zone settings the ZoneSettings specs write, each at
+// the value a zone nobody has configured holds, as JSON.
+var e2eZoneSettings = map[string]string{
+	"always_use_https": `"off"`,
+	"min_tls_version":  `"1.0"`,
+	"security_level":   `"medium"`,
+}
+
+// zoneSettings returns the values the zone holds of e2eZoneSettings, as JSON.
+func (api *cloudflareAPI) zoneSettings(ctx context.Context, zoneID string) map[string]string {
+	GinkgoHelper()
+	values := map[string]string{}
+	for id := range e2eZoneSettings {
+		var params zones.SettingGetParams
+		params.ZoneID.Value, params.ZoneID.Present = zoneID, true
+		setting, err := api.settings.Get(ctx, id, params)
+		Expect(err).NotTo(HaveOccurred())
+		var read struct {
+			Value json.RawMessage `json:"value"`
+		}
+		Expect(json.Unmarshal([]byte(setting.JSON.RawJSON()), &read)).To(Succeed())
+		values[id] = string(read.Value)
+	}
+	return values
+}
+
+// cleanupZoneSettings writes each of e2eZoneSettings back to the value the
+// run found, as the reset of a ZoneSettings does. It only reports problems: it
+// runs after the specs, whether or not they passed.
+func cleanupZoneSettings(ctx context.Context, api *cloudflareAPI, zoneID string) {
+	for id, value := range e2eZoneSettings {
+		var text string
+		if err := json.Unmarshal([]byte(value), &text); err != nil {
+			GinkgoWriter.Printf("cleanup: zone setting %s is not a string, which is all this writes back: %v\n", id, err)
+			continue
+		}
+		var params zones.SettingEditParams
+		params.ZoneID.Value, params.ZoneID.Present = zoneID, true
+		var body zones.SettingEditParamsBodyValue
+		body.Value.Value, body.Value.Present = shared.UnionString(text), true
+		params.Body = body
+		if _, err := api.settings.Edit(ctx, id, params); err != nil {
+			GinkgoWriter.Printf("cleanup: writing zone setting %s back: %v\n", id, err)
+		}
+	}
 }

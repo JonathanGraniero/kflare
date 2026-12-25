@@ -615,6 +615,14 @@ kinds:
   list nil; `sameFields` asks `convert` whether it can. `hooks.params` also covers a service whose New and Update
   take no union: the generated calls pass their params to `<kind>NewBody` and `<kind><Update>Body`, and the fake
   reads them as its body (`fakeBody`). The golden kind is TestCustomHostname
+- **ZoneSettings**, the first committed kind of settings by ID (`feat/zone-settings-controller`, 2026-12-20): its
+  entry needed no new mapping, but turned up one fix. `min_tls_version`'s enum, `1.0` to `1.3`, went into its
+  kubebuilder marker bare, and controller-gen reads a bare `1.0` as the number 1, so the CRD refused `"1.2"`. A string
+  field's enum whose values read as numbers or bools is now quoted, every value of it (`enumMarkerValues`); no
+  committed or golden kind had one. A kind's JSON names drop the underscores of v7's Go names (`TLS1_3` is `tls13`).
+  What kflare-gen still refuses, which the entry ignores with its reason: a setting whose ID starts with a digit
+  (`0rtt`), a list value (`ciphers`), and a value schema the OpenAPI spec names `zones_cache-rules_<id>_value`
+  (`aegis`, `origin_h2_max_streams`, `origin_max_http_version`)
 - **Later:** the capabilities the next kinds need, in [Next wave](../CLAUDE.md#next-wave-proposed-2026-10-17):
   services without `New`, and secrets. Also generated live e2e specs, and deploy.md
   permission rows from `x-api-token-group` (API names, while deploy.md uses the dashboard's labels; and the field is

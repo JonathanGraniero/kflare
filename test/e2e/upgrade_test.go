@@ -189,6 +189,8 @@ var _ = Describe("Upgrade from the last release", Ordered, Label("upgrade"), fun
 			zoneID = found.Result[0].ID
 			Expect(enabledTransforms(ctx, transforms, zoneID)).To(BeEmpty(),
 				"the zone's managed transforms must all be off: the run turns them all off at the end")
+			Expect(cfAPI.zoneSettings(ctx, zoneID)).To(Equal(e2eZoneSettings),
+				"nobody may have configured the zone settings the run writes: it writes them back at the end")
 			newEntrypointPhases = phasesWithoutEntrypoint(ctx, cfAPI, zoneID)
 
 			// Runs last, after the resources are deleted.
@@ -1214,6 +1216,9 @@ func cloudflareLeftovers(ctx context.Context, cfAPI *cloudflareAPI, _ *r2.Bucket
 	if on := enabledTransforms(ctx, transforms, zoneID); len(on) > 0 {
 		left = append(left, fmt.Sprintf("managed transforms %v", on))
 	}
+	if settings := cfAPI.zoneSettings(ctx, zoneID); !maps.Equal(settings, e2eZoneSettings) {
+		left = append(left, fmt.Sprintf("zone settings %v", settings))
+	}
 	// An entry point in the managed phase, even an empty one, turns off
 	// Cloudflare's default deployment of the Free Managed Ruleset.
 	if _, err := cfAPI.entrypoint(ctx, zoneID, managedPhase); !cfpkg.IsNotFound(err) {
@@ -1283,6 +1288,8 @@ func sweepUpgrade(ctx context.Context, cfAPI *cloudflareAPI, _ *r2.BucketService
 	}
 	// The run found them all off.
 	cleanupManagedTransforms(ctx, transforms, zoneID)
+	// The run found them unconfigured.
+	cleanupZoneSettings(ctx, cfAPI, zoneID)
 	// After the rules: Cloudflare does not delete a list a rule uses.
 	cleanupList(ctx, cfAPI, data.ListName)
 }

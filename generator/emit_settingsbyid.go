@@ -56,7 +56,8 @@ func emitSettingsByIDDescriptor(f *goFile, k *settingsKind) error {
 	f.printf("return writeSettingsByID(ctx, settingsNamed(%s(obj.(%s).Spec), ids), %sEdit(api, zoneID))\n},\n",
 		writes, obj, v)
 	f.printf("reset: func(ctx %s.Context, api %s, zoneID string, obj settingsObject) error {\n", ctx, api)
-	f.printf("return writeSettingsByID(ctx, %s(obj.(%s).Spec), %sEdit(api, zoneID))\n},\n", resets, obj, v)
+	f.printf("return writeSettingsByID(ctx, settingsNamed(%s(obj.(%s).Spec), "+
+		"obj.GetSettingsStatus().CloudflareMetadata.Settings), %sEdit(api, zoneID))\n},\n", resets, obj, v)
 	f.printf("desired: func(obj settingsObject) ([]byte, error) {\n")
 	f.printf("return settingsByIDJSON(%s(obj.(%s).Spec), %sBody)\n},\n\n", writes, obj, v)
 	emitSettingsKindTail(f, k)

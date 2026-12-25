@@ -21,7 +21,8 @@ Secret (API token)
        │    ├─ CacheRule (same namespace, via zoneRef)
        │    ├─ ConfigurationRule (same namespace, via zoneRef)
        │    ├─ OriginRule (same namespace, via zoneRef)
-       │    └─ ManagedTransform (same namespace, via zoneRef; one per Cloudflare zone)
+       │    ├─ ManagedTransform (same namespace, via zoneRef; one per Cloudflare zone)
+       │    └─ ZoneSettings (same namespace, via zoneRef; one per Cloudflare zone)
        ├─ Tunnel (namespaced)
        │    ├─ TunnelConfiguration (same namespace, via tunnelRef)
        │    └─ DNSRecord (same namespace, via tunnelRef: a proxied CNAME to the tunnel)
@@ -150,15 +151,15 @@ CRUD reconciler
 (`internal/controller/crudresource_controller.go`), what a kind does beyond the loop being its hooks
 (`internal/controller/<kind>_hooks.go`), WAFCustomRule,
 RateLimitRule, ManagedRuleset, TransformRule, RedirectRule, CacheRule, ConfigurationRule and OriginRule through the
-shared rule controller (see [Rules](#rules)), and ManagedTransform through the shared settings controller (see
-[Settings](#settings)). A generated kind only describes its Cloudflare calls, its adoption key, what it compares, what
-keeps its object from being deleted and what depends on it. A CRUD kind's object is in an account, or in a zone, which
-a resource names with its `zoneRef` and reaches its account through, as WorkerRoute does. Its adoption finds the object
-in the parent's list by its key, then reads it by its ID: a list may show less than a read, as D1's does. A list comes
-in pages, or in one, as a zone's Worker routes do. An object whose key is its ID (an R2 bucket's name) is read by its
-key instead, and never listed. Where something besides the parent and the ID names the object in every call (an R2
-bucket's jurisdiction), every call sends it. A field that names a resource of another kind in the namespace, as
-WorkerRoute's `workerScriptRef` names a WorkerScript, makes the resource wait until that resource is ready
+shared rule controller (see [Rules](#rules)), and ManagedTransform and ZoneSettings through the shared settings
+controller (see [Settings](#settings)). A generated kind only describes its Cloudflare calls, its adoption key, what it
+compares, what keeps its object from being deleted and what depends on it. A CRUD kind's object is in an account, or in
+a zone, which a resource names with its `zoneRef` and reaches its account through, as WorkerRoute does. Its adoption
+finds the object in the parent's list by its key, then reads it by its ID: a list may show less than a read, as D1's
+does. A list comes in pages, or in one, as a zone's Worker routes do. An object whose key is its ID (an R2 bucket's
+name) is read by its key instead, and never listed. Where something besides the parent and the ID names the object in
+every call (an R2 bucket's jurisdiction), every call sends it. A field that names a resource of another kind in the
+namespace, as WorkerRoute's `workerScriptRef` names a WorkerScript, makes the resource wait until that resource is ready
 (`WorkerScriptNotFound`, `WorkerScriptNotReady`) and uses its own CloudflareAccount (`AccountMismatch`), then sends
 what it gives: the Worker's name. Unset, it sends nothing. kflare-gen writes that description from the
 kind's entry in `generator/generator.yaml`, cloudflare-go v7
@@ -224,6 +225,7 @@ What each controller compares when it does reconcile:
 | `WorkerRoute` | Pattern and the Worker it runs; recreated if deleted externally, including when Cloudflare deletes it together with its Worker |
 | `CustomHostname` | Custom origin server and SNI, when set, changed in place; the certificate's validation method, and its bundle method, certificate authority and TLS settings when set, changed in place by sending the `ssl` object alone, which restarts the certificate's validation. Recreated if deleted externally. Also reads the hostname's and the certificate's status on each reconcile, and every 5 minutes until both are active (see [Custom hostnames](#custom-hostnames)) |
 | `ManagedTransform` | Whether each managed transform its spec lists is on, by ID. The transforms it does not list are neither compared nor changed |
+| `ZoneSettings` | Each setting its spec sets, read and written by its ID; an object setting (`securityHeader`, `nel`) field by field. The settings it does not set are neither compared nor changed. `ssl` counts as changed once `ssl_automatic_mode` is no longer `auto` |
 | `WAFCustomRule`, `RateLimitRule`, `ManagedRuleset`, `TransformRule`, `RedirectRule`, `CacheRule`, `ConfigurationRule`, `OriginRule` | The rule's whole definition: expression, action and its parameters, enabled, description, for a rate limiting rule how it counts (characteristics, period, requests per period, mitigation timeout, counting expression, origin requests only), for a managed ruleset deployment the ruleset and its overrides, and for a transform rule its URL rewrite or header changes. Also its place among kflare's rules in the zone and phase (see [Rules](#rules)). Recreated if deleted externally |
 
 `kflare_drift_corrections_total` counts what these comparisons correct: a write for a resource that was `Ready` at its
@@ -395,6 +397,7 @@ reconcile failed before it recorded its object.
 | `R2Bucket` | The bucket named `spec.name` in `spec.jurisdiction` (names are unique per account and jurisdiction) unless another R2Bucket in that jurisdiction for the same Cloudflare account manages it, in which case it reports `NameConflict` and retries every minute. An adopted bucket keeps its location, and takes the spec's storage class; `spec.locationHint` only applies when kflare creates the bucket. |
 | `WorkerRoute` | The route with the same pattern in the zone (patterns are unique per zone) unless another WorkerRoute for the same Cloudflare zone manages it, through any Zone, in which case the WorkerRoute reports `PatternConflict` and retries every minute. An adopted route takes the spec's Worker, or none. |
 | `CustomHostname` | The custom hostname with the same hostname in the zone (hostnames are unique per zone), found with Cloudflare's `hostname.exact` filter, unless another CustomHostname for the same Cloudflare zone manages it, through any Zone, in which case the CustomHostname reports `HostnameConflict` and retries every minute. An adopted custom hostname takes the spec's origin and certificate settings: one whose certificate differs gets the spec's `ssl` object, which restarts its validation. |
+| `ZoneSettings` | The zone's settings, when any setting the spec sets holds another value than Cloudflare's default (for `ssl`, when `ssl_automatic_mode` is not `auto`) and this ZoneSettings did not write it. A setting the spec adds after the first sync is checked the same way: `status.cloudflareMetadata.settings` lists those already checked, and adopting one makes the whole resource adopted. Adopting them leaves the settings the spec does not set as they are. Several ZoneSettings for one Cloudflare zone share it as ManagedTransforms do. |
 | `ManagedTransform` | The zone's managed transforms, when any of them is on and this ManagedTransform did not turn it on: a zone with all of them off counts as none. Adopting them leaves the transforms the spec does not list as they are. When several ManagedTransforms point at one Cloudflare zone, across namespaces, the one that configures it keeps it, and otherwise the oldest takes it; the others report `AlreadyConfigured` and check again every minute. |
 | `WAFCustomRule`, `RateLimitRule`, `ManagedRuleset`, `TransformRule`, `RedirectRule`, `CacheRule`, `ConfigurationRule`, `OriginRule` | Nothing, whatever the policy. A rule is kflare's only if it carries the ref kflare derives for the resource (see [Rules](#rules)); rules created outside kflare are never touched. A zone deploys a managed ruleset at most once, so while a rule kflare does not manage deploys it, the ManagedRuleset reports `RulesetConflict` and checks again every minute. |
 
@@ -501,8 +504,8 @@ Not handed off:
 - **The rule kinds**: a rule's ref is derived from its resource's kind, namespace and name, so a renamed resource writes
   a second rule and the old one's deletion removes the first, with an overlap rather than a gap. A ManagedRuleset's
   waits with `RulesetConflict` instead, and deploys on its retry after the old one's is deleted
-- **The settings kinds** (`ManagedTransform`): deleting the resource that configures the zone resets its settings, and
-  the next resource then writes them again
+-  **The settings kinds** (`ManagedTransform`, `ZoneSettings`): deleting the resource that configures the zone resets
+  its settings, and the next resource then writes them again
 
 ### Custom hostnames
 
@@ -636,7 +639,8 @@ seconds once the entry point is deleted (verified live on `kflare.dev`, with a r
 ### Settings
 
 A settings kind configures one product's settings in a zone, which always exist: `ManagedTransform`, the zone's
-managed transforms. Its resource writes the settings its spec sets, and resets them when it is deleted; it never
+managed transforms, and `ZoneSettings`, the zone's settings (SSL/TLS, HTTPS, caching, security level and the rest), each
+read and written by its ID. Its resource writes the settings its spec sets, and resets them when it is deleted; it never
 creates or deletes anything. The settings kinds share one controller (`internal/controller/settings_controller.go`),
 and kflare-gen generates them from cloudflare-go v7's service for the product: the write's body becomes the spec. So:
 
@@ -646,13 +650,22 @@ and kflare-gen generates them from cloudflare-go v7's service for the product: t
   is deleted. A resource keeps the zone even from an older one whose Zone becomes ready later.
 - Settings that hold other values than a zone nobody has configured were configured outside kflare, and a resource
   takes them over only as its adoption policy allows (see [Adoption and ownership](#adoption-and-ownership)). A zone
-  nobody has configured has all of its managed transforms off.
+  nobody has configured has all of its managed transforms off, and each setting at Cloudflare's default (the entry's
+  `unconfigured` values in `generator/generator.yaml`).
+- A ZoneSettings reads only the settings its spec sets, so its status records their IDs
+  (`status.cloudflareMetadata.settings`) before it writes any. A setting that is not recorded, because the spec adds it
+  later or sets it again after leaving it out, is checked like the first ones: at another value than Cloudflare's
+  default it takes the adoption policy, and until then the resource reports `AlreadyExists` and writes nothing. Adopting
+  it makes the whole resource adopted, so deleting it then keeps every setting.
 - kflare compares what the spec sets with Cloudflare's copy, as JSON, and writes only when they differ. What the spec
   leaves out is not compared: a ManagedTransform lists transforms by ID, and those it does not list keep their state,
   whoever turned them on.
 - Deleting the resource that configures the zone resets the settings with the product's reset: for managed transforms,
-  all of them off, those the spec did not list included. A resource that adopted the settings, or whose deletion
-  policy is `retain`, leaves them as they are.
+  all of them off, those the spec did not list included. Zone settings have no reset of their own: kflare writes each
+  setting the spec sets and status records back to its default, an object setting (`securityHeader`, `nel`) with all of
+  its fields, and `ssl` by handing the mode back to Automatic SSL/TLS
+  (`ssl_automatic_mode: auto`), which picks it again in its own time. A resource that adopted the settings, or whose
+  deletion policy is `retain`, leaves them as they are.
 - Cloudflare lists only the managed transforms a zone's plan has (six on a Free zone), and its documentation says it
   refuses to turn on one that conflicts with one that is on, such as `add_true_client_ip_headers` and
   `remove_visitor_ip_headers`. kflare reports such a refusal as `TerminalError`, with Cloudflare's message. A Free
@@ -909,6 +922,9 @@ Per-resource details:
 - **ManagedTransform** deletion turns all of the zone's managed transforms off, Cloudflare's reset, those its spec did
   not list included. One that adopted them leaves them as they are, unless its deletion policy says `delete`, and one
   that does not configure the zone (`AlreadyConfigured`) changes nothing.
+- **ZoneSettings** deletion writes each setting its spec sets back to Cloudflare's default, and `ssl_automatic_mode`
+  back to `auto` for `ssl`; the settings it did not set stay, and so does one it reports `AlreadyExists` for. Adopting
+  and `AlreadyConfigured` work as for a ManagedTransform.
 - **IPList** deletion deletes the list. Cloudflare refuses while a rule uses it (400, code 10041): the IPList keeps its
   finalizer and reports `ListInUse`, checking again every minute, and straight away when a kflare rule that uses it is
   deleted. A rule created outside kflare holds it until that rule changes or the retain policy is set. A renamed
@@ -929,8 +945,8 @@ resource that still needs its parent for its own cleanup. Parents therefore keep
   and every rule and
   settings kind,
   WAFCustomRules, RateLimitRules, ManagedRulesets, TransformRules, RedirectRules, CacheRules, ConfigurationRules,
-  OriginRules and ManagedTransforms among them: a ManagedTransform needs its Zone to reset the zone's managed
-  transforms.
+  OriginRules, ManagedTransforms and ZoneSettings among them: a settings kind needs its Zone to reset the zone's
+  settings.
 - A `Tunnel` waits for its TunnelConfigurations, and for the DNSRecords that point at it through `tunnelRef`: deleting
   the tunnel first would leave their hostnames routing to nothing.
 - A `KVNamespace` waits for the WorkerScripts bound to it through `kvNamespaceRef`. Cloudflare deletes a namespace a
@@ -943,7 +959,7 @@ resource that still needs its parent for its own cleanup. Parents therefore keep
 Each child therefore cleans up with its own deletion policy even when its parent is retained. The live e2e suite deletes
 everything in one pass and checks Cloudflare afterwards.
 
-A DNSRecord, WorkerRoute, CustomHostname, rule, ManagedTransform or TunnelConfiguration whose parent is nevertheless
+A DNSRecord, WorkerRoute, CustomHostname, rule, settings kind or TunnelConfiguration whose parent is nevertheless
 gone (its finalizer was removed by hand) cannot resolve credentials. It skips the Cloudflare call so its own deletion
 does not hang, and leaves its Cloudflare object, or the zone's settings, as they are.
 

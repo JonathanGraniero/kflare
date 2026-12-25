@@ -155,6 +155,16 @@ spec:
               cloudflareMetadata:
                 description: CloudflareMetadata identifies the settings in Cloudflare.
                 properties:
+                  settings:
+                    description: |-
+                      Settings are, for a kind whose settings go by their IDs, such as
+                      ZoneSettings, the IDs of those the resource configures, recorded before it
+                      writes them. A setting that is not among them is checked for a value set
+                      outside kflare before the resource writes it, and is not reset with it.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
                   zoneID:
                     description: ZoneID is the Cloudflare zone whose settings the
                       resource configures.

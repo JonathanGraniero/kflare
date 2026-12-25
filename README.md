@@ -113,6 +113,7 @@ rather than creating it.
 | `ConfigurationRule` | One configuration rule (SSL mode, security level and other settings) | Zone · Config Rules · Edit | [rule](config/samples/cloudflare_v1alpha1_configurationrule.yaml) |
 | `OriginRule` | One origin rule (the origin's destination port) | Zone · Origin Rules · Edit | [rule](config/samples/cloudflare_v1alpha1_originrule.yaml) |
 | `ManagedTransform` | A zone's managed transforms, the request and response headers Cloudflare adds or removes (one per zone) | Zone · Managed Headers · Edit | [transforms](config/samples/cloudflare_v1alpha1_managedtransform.yaml) |
+| `ZoneSettings` | A zone's settings: SSL/TLS mode, Always Use HTTPS, minimum TLS version, HSTS, caching and more (one per zone) | Zone · Zone Settings · Edit | [settings](config/samples/cloudflare_v1alpha1_zonesettings.yaml) |
 
 Grant a token only the permissions of the kinds you use. Setting a `Zone`'s `spec.plan` also needs Account · Billing ·
 Edit, and changes your bill.

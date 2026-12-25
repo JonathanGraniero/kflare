@@ -220,6 +220,7 @@ rules:
       - workerroutes
       - workerscripts
       - zones
+      - zonesettings
       # +kflare-gen:end
     verbs: ["create", "update", "patch", "delete", "deletecollection"]
 {{- end }}

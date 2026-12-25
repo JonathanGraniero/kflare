@@ -28,9 +28,13 @@ import (
 //     encryption mode itself while Automatic SSL/TLS is on, so the value of
 //     ssl_automatic_mode tells whether someone configured ssl.
 //   - A sync writes only the settings that differ (settingsShape.differing).
-//   - The reset writes back, for each setting the resource sets, the value a
-//     zone nobody has configured holds, or, for one Cloudflare picks, the
-//     value of the setting that hands it back to Cloudflare.
+//   - The IDs of the settings read go into the resource's status before it
+//     writes any (SettingsCloudflareMetadata.Settings). One its status does not
+//     record was not checked yet: the spec sets it since the last sync.
+//   - The reset writes back, for each setting the resource sets and its status
+//     records, the value a zone nobody has configured holds, or, for one
+//     Cloudflare picks, the value of the setting that hands it back to
+//     Cloudflare.
 
 // settingValue is a setting a kind whose settings go by their IDs writes: its
 // ID, and its value as cloudflare-go v7's write takes it, of type V.
@@ -88,6 +92,21 @@ func readSettingsByID(ctx context.Context, ids []string,
 		return "", err
 	}
 	return string(data), nil
+}
+
+// unrecordedSettings tells the settings of current, as readSettingsByID returns
+// them, from those a resource's status records: it returns the IDs of all of
+// them, the IDs recorded leaves out, both in order, and the settings of those,
+// as readSettingsByID returns them.
+func unrecordedSettings(current []byte, recorded []string) (ids, added []string, settings []byte, err error) {
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(current, &values); err != nil {
+		return nil, nil, nil, err
+	}
+	ids = slices.Sorted(maps.Keys(values))
+	maps.DeleteFunc(values, func(id string, _ json.RawMessage) bool { return slices.Contains(recorded, id) })
+	settings, err = json.Marshal(values)
+	return ids, slices.Sorted(maps.Keys(values)), settings, err
 }
 
 // writeSettingsByID writes each setting of settings, in order, with edit,

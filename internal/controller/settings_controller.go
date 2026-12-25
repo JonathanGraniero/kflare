@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -55,7 +56,9 @@ import (
 // A kind whose service reads and writes each setting by its ID, as
 // zones.SettingService does a zone's settings, reads only those its resource
 // sets, writes only those that differ, and resets those it set by writing the
-// values a zone nobody has configured holds (settings_byid.go).
+// values a zone nobody has configured holds (settings_byid.go). Its status
+// records their IDs before it writes them, in place of the creating annotation:
+// a setting the spec adds later is checked, and adopted, as the first ones were.
 
 // settingsConflictRetryInterval is how long a resource that does not
 // configure its zone's settings waits before checking whether it can.
@@ -83,7 +86,8 @@ type settingsKind[A any] struct {
 	// those obj asks for; reset restores Cloudflare's defaults. A kind whose
 	// settings go by their IDs (byID) reads those obj sets, with any that
 	// tell whether they were configured, writes those ids names, and resets
-	// those obj sets; another kind's calls leave obj and ids aside.
+	// those obj sets and its status records; another kind's calls leave obj and
+	// ids aside.
 	read  func(ctx context.Context, api A, zoneID string, obj settingsObject) (string, error)
 	write func(ctx context.Context, api A, zoneID string, obj settingsObject, ids []string) error
 	reset func(ctx context.Context, api A, zoneID string, obj settingsObject) error
@@ -102,6 +106,16 @@ type settingsKind[A any] struct {
 	// fields names, by its API name, the spec field that sets each setting
 	// desired holds at its top: what an observed resource reports differing.
 	fields map[string]string
+}
+
+// specFields returns the spec fields that set the settings names, which are API
+// names, each as it is without one.
+func (k settingsKind[A]) specFields(names []string) []string {
+	fields := make([]string, 0, len(names))
+	for _, name := range names {
+		fields = append(fields, cmp.Or(k.fields[name], name))
+	}
+	return fields
 }
 
 // settingsReconciler reconciles the resources of one settings kind. Each
@@ -178,62 +192,9 @@ func (r *settingsReconciler[A]) sync(ctx context.Context, obj settingsObject, ac
 		return handleCloudflareError(ctx, r.Client, obj, err)
 	}
 
-	// Settings this resource has not written yet (status names another zone,
-	// or none) were configured outside kflare when they hold another value
-	// than a zone nobody has configured: taking them over takes the adoption
-	// policy, unless this resource wrote them and did not record that.
-	// Otherwise the resource writes its own, unless the policy is adopt.
-	recorded := obj.GetSettingsStatus().CloudflareMetadata.ZoneID == zoneID
-	adopting := false
-	if !recorded {
-		// A read from before this resource recorded the zone, or marked it
-		// creating, would take the settings it wrote for configured outside
-		// kflare, and adopt them.
-		if fresh, err := upToDate(ctx, r.apiReader, obj, k.newObject()); !fresh || err != nil {
-			return ctrl.Result{}, err
-		}
-		configured, err := settingsConfigured([]byte(current), k.unconfigured)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("reading the %s of zone %s: %w", k.noun, zoneID, err)
-		}
-		what := fmt.Sprintf("A configuration of the %s of zone %s", k.noun, zoneID)
-		switch {
-		case !configured:
-			if condErr := mayCreate(obj, what); condErr != nil {
-				return notReadyRetryAfter(ctx, r.Client, obj, condErr)
-			}
-			if err := markCreating(ctx, r.Client, obj, zoneID); err != nil {
-				return ctrl.Result{}, err
-			}
-		case !creating(obj, zoneID):
-			// A resource that observed them first took them for adopted then:
-			// switching it to manage adopts them, as adopt does.
-			if !reconciler.Adopted(obj) {
-				elsewhere, err := watchScopeFrom(ctx).accountsElsewhere(ctx, r.Client, accountID)
-				if err != nil {
-					return ctrl.Result{}, err
-				}
-				if condErr := mayAdopt(obj, what, elsewhere); condErr != nil {
-					return notReadyRetryAfter(ctx, r.Client, obj, condErr)
-				}
-			}
-			adopting = true
-			logger.Info("Adopted the existing configuration of the "+k.noun, "zoneID", zoneID)
-		}
-	}
-
-	// Record an adoption before writing the settings; the patch re-reads the
-	// resource, so it comes before status is set. Once status records the
-	// zone, the creating annotation can go.
-	switch {
-	case adopting:
-		if err := markAdopted(ctx, r.Client, obj); err != nil {
-			return ctrl.Result{}, err
-		}
-	case recorded:
-		if err := clearCreating(ctx, r.Client, obj); err != nil {
-			return ctrl.Result{}, err
-		}
+	synced, done, result, err := r.claimSettings(ctx, obj, accountID, zoneID, []byte(current))
+	if done || err != nil {
+		return result, err
 	}
 
 	desired, err := k.desired(obj)
@@ -262,9 +223,116 @@ func (r *settingsReconciler[A]) sync(ctx context.Context, obj settingsObject, ac
 		logger.Info("Wrote the "+k.noun, keys...)
 	}
 
-	obj.GetSettingsStatus().CloudflareMetadata = cloudflarev1alpha1.SettingsCloudflareMetadata{ZoneID: zoneID}
+	obj.GetSettingsStatus().CloudflareMetadata = synced
 	return readyWithDriftCheck(ctx, r.Client, obj, "Synced",
 		fmt.Sprintf("The configuration of the %s is synced with Cloudflare", k.noun))
+}
+
+// claimSettings settles, before a sync writes anything, that the settings of
+// the zone zoneID in current, those obj's spec sets, are obj's to write: it
+// checks those obj's status does not record, takes over the ones configured
+// outside kflare as the adoption policy allows, and records what obj is about
+// to do. synced is what status records of them once written. done ends the
+// reconcile with result and err.
+func (r *settingsReconciler[A]) claimSettings(ctx context.Context, obj settingsObject, accountID, zoneID string,
+	current []byte) (synced cloudflarev1alpha1.SettingsCloudflareMetadata, done bool, result ctrl.Result, err error) {
+	logger := log.FromContext(ctx)
+	k := r.kind
+	stop := func(result ctrl.Result, err error) (cloudflarev1alpha1.SettingsCloudflareMetadata, bool, ctrl.Result,
+		error) {
+		return cloudflarev1alpha1.SettingsCloudflareMetadata{}, true, result, err
+	}
+
+	// Settings this resource has not written yet (status names another zone,
+	// or none, or leaves out the ID of one the spec sets since) were configured
+	// outside kflare when they hold another value than a zone nobody has
+	// configured: taking them over takes the adoption policy, unless this
+	// resource wrote them and did not record that. Otherwise the resource
+	// writes its own, unless the policy is adopt.
+	metadata := obj.GetSettingsStatus().CloudflareMetadata
+	recorded := metadata.ZoneID == zoneID
+	if !recorded {
+		metadata = cloudflarev1alpha1.SettingsCloudflareMetadata{}
+	}
+	synced = cloudflarev1alpha1.SettingsCloudflareMetadata{ZoneID: zoneID}
+	unrecorded, added := current, []string(nil)
+	if k.byID {
+		if synced.Settings, added, unrecorded, err = unrecordedSettings(unrecorded, metadata.Settings); err != nil {
+			return stop(ctrl.Result{}, fmt.Errorf("reading the %s of zone %s: %w", k.noun, zoneID, err))
+		}
+	}
+	adopting := false
+	if !recorded || len(added) > 0 {
+		// A read from before this resource recorded the zone, or marked it
+		// creating, would take the settings it wrote for configured outside
+		// kflare, and adopt them.
+		if fresh, err := upToDate(ctx, r.apiReader, obj, k.newObject()); !fresh || err != nil {
+			return stop(ctrl.Result{}, err)
+		}
+		configured, err := settingsConfigured(unrecorded, k.unconfigured)
+		if err != nil {
+			return stop(ctrl.Result{}, fmt.Errorf("reading the %s of zone %s: %w", k.noun, zoneID, err))
+		}
+		what := fmt.Sprintf("A configuration of the %s of zone %s", k.noun, zoneID)
+		if recorded {
+			what = fmt.Sprintf("A configuration of %s in the %s of zone %s", strings.Join(k.specFields(added), ", "),
+				k.noun, zoneID)
+		}
+		switch {
+		case recorded && !configured:
+			// The zone is the resource's already: status records them below.
+		case !configured:
+			if condErr := mayCreate(obj, what); condErr != nil {
+				return stop(notReadyRetryAfter(ctx, r.Client, obj, condErr))
+			}
+			if err := markCreating(ctx, r.Client, obj, zoneID); err != nil {
+				return stop(ctrl.Result{}, err)
+			}
+		case k.byID || !creating(obj, zoneID):
+			// A kind whose settings go by their IDs records them in status before
+			// it writes any, so the creating annotation alone says nothing of them.
+			// A resource that observed them first took them for adopted then:
+			// switching it to manage adopts them, as adopt does. On one that
+			// configures the zone already, the adopted annotation is about its
+			// other settings.
+			if recorded || !reconciler.Adopted(obj) {
+				elsewhere, err := watchScopeFrom(ctx).accountsElsewhere(ctx, r.Client, accountID)
+				if err != nil {
+					return stop(ctrl.Result{}, err)
+				}
+				if condErr := mayAdopt(obj, what, elsewhere); condErr != nil {
+					return stop(notReadyRetryAfter(ctx, r.Client, obj, condErr))
+				}
+			}
+			adopting = true
+			logger.Info("Adopted the existing configuration of the "+k.noun, "zoneID", zoneID)
+		}
+	}
+
+	// Record an adoption before writing the settings; the patch re-reads the
+	// resource, so it comes before status is set. Once status records the
+	// zone, the creating annotation can go.
+	switch {
+	case adopting:
+		if err := markAdopted(ctx, r.Client, obj); err != nil {
+			return stop(ctrl.Result{}, err)
+		}
+	case recorded:
+		if err := clearCreating(ctx, r.Client, obj); err != nil {
+			return stop(ctrl.Result{}, err)
+		}
+	}
+
+	// Settings that go by their IDs are recorded before any is written, so that
+	// one written by a reconcile that then failed is not taken for someone
+	// else's, nor one the spec adds later for the resource's own.
+	if k.byID && !equality.Semantic.DeepEqual(obj.GetSettingsStatus().CloudflareMetadata, synced) {
+		obj.GetSettingsStatus().CloudflareMetadata = synced
+		if err := r.Status().Update(ctx, obj); err != nil {
+			return stop(ctrl.Result{}, err)
+		}
+	}
+	return synced, false, ctrl.Result{}, nil
 }
 
 // observeOnly is reconcile for a resource kflare only observes
@@ -317,14 +385,10 @@ func (r *settingsReconciler[A]) observeOnly(ctx context.Context, obj settingsObj
 	}
 	what := fmt.Sprintf("The configuration of the %s of zone %s", k.noun, zoneID)
 	if len(differing) > 0 {
-		fields := make([]string, 0, len(differing))
-		for _, name := range differing {
-			fields = append(fields, cmp.Or(k.fields[name], name))
-		}
 		return observedNotReady(ctx, r.Client, obj, &conditionError{
 			Reason: reasonDriftDetected,
 			Message: fmt.Sprintf("%s differs from the spec in: %s. kflare only observes this resource, and changes "+
-				"nothing in Cloudflare", what, strings.Join(fields, ", ")),
+				"nothing in Cloudflare", what, strings.Join(k.specFields(differing), ", ")),
 		})
 	}
 	return readyWithDriftCheck(ctx, r.Client, obj, reasonInSync, what+" matches the spec; kflare only observes it")
