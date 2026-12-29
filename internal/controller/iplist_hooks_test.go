@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -336,6 +337,48 @@ var _ = Describe("IPList hooks", func() {
 		Expect(cond.Message).To(ContainSubstring("redirect list"))
 		Expect(getList().Status.CloudflareMetadata.ListID).To(BeEmpty())
 	})
+
+	// Whoever may edit an IPList may write its claim label (#232).
+	It("leaves a list of another kind that holds the name and only its claim label names, with a Warning Event",
+		func() {
+			recorder := events.NewFakeRecorder(10)
+			SetEventRecorder(recorder)
+			DeferCleanup(func() { SetEventRecorder(nil) })
+			store.objects["redirects"] = rules.ListGetResponse{ID: "redirects", Name: "office_ips", Kind: "redirect"}
+			createList(nil)
+			list := getList()
+			list.Labels = map[string]string{cloudflarev1alpha1.IPListIDLabel: "redirects"}
+			Expect(k8sClient.Update(ctx, list)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, getList())).To(Succeed())
+			_, err := reconcileList()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(store.objects).To(HaveKey("redirects"))
+			Expect(store.writes).To(BeZero())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &cloudflarev1alpha1.IPList{}))).To(BeTrue())
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning "+reasonNameConflict),
+				ContainSubstring("redirect list"), ContainSubstring("stays in Cloudflare"))))
+		})
+
+	It("keeps the finalizer when the read of the list only its claim label names fails, so deletion is retried",
+		func() {
+			store.objects["mine"] = rules.ListGetResponse{ID: "mine", Name: "office_ips", Kind: "ip"}
+			createList(nil)
+			list := getList()
+			list.Labels = map[string]string{cloudflarev1alpha1.IPListIDLabel: "mine"}
+			Expect(k8sClient.Update(ctx, list)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, getList())).To(Succeed())
+			store.getErr = errors.New("unavailable")
+			_, err := reconcileList()
+			Expect(err).To(MatchError("unavailable"))
+			Expect(getList().Finalizers).To(ContainElement(reconciler.Finalizer))
+			Expect(store.objects).To(HaveKey("mine"))
+
+			By("deleting it once the read goes through")
+			store.getErr = nil
+			_, err = reconcileList()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(store.objects).NotTo(HaveKey("mine"))
+		})
 
 	It("reports TerminalError without requeueing when Cloudflare refuses an item", func() {
 		createList(nil)

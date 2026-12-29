@@ -468,6 +468,7 @@ var readyReasons = []struct {
 	{"False", "ScriptKeyMissing", ArgoCDDegraded},
 	{"False", "BindingSecretNotFound", ArgoCDProgressing},
 	{"False", "BindingSecretKeyMissing", ArgoCDDegraded},
+	{"False", "BindingSecretNotAllowed", ArgoCDDegraded},
 
 	// Adoption (adoption.go).
 	{"False", "AlreadyExists", ArgoCDDegraded},

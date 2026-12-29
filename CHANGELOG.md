@@ -10,6 +10,79 @@ upgrade, and one to a CRD names each kind it changes, which CI checks (`make crd
 under "Upgrading from" the release before, and a deprecation is under "Deprecated", with the earliest release that may
 remove it. Releases up to v0.4.2 describe their breaking changes in their opening paragraph and "Upgrading from".
 
+## v0.5.1 (alpha)
+
+The sixteenth alpha release of kflare, a security fix for v0.5: the API is still `v1alpha1`, and it needs Kubernetes
+1.34 or newer. It stops a claim label from having kflare delete another resource's object, or one the resource's spec
+does not describe, stops a `WorkerScript` from binding a `CloudflareAccount`'s token Secret, which let whoever may
+apply one read the token, and builds the controller with a `golang.org/x/net` that fixes two vulnerabilities. These
+are v0.6's security fixes, up to v0.6.5. **Manifests and Helm values written for v0.5.0 apply unchanged, unless a
+`WorkerScript` binds a token Secret**: read [Upgrading from v0.5.0](#upgrading-from-v050).
+
+```sh
+helm upgrade kflare oci://ghcr.io/jonathangraniero/charts/kflare --version 0.5.1 -n kflare-system \
+  --values kflare-values.yaml
+```
+
+Use the namespace you installed into. The image is `ghcr.io/jonathangraniero/kflare:0.5.1`, for `linux/amd64` and
+`linux/arm64`. The deploy guide's [Verifying a release](docs/deploy.md#verifying-a-release) checks both signatures
+before you install. To install kflare for the first time, follow the
+[README's quickstart](README.md#quickstart-expose-a-service-through-a-cloudflare-tunnel).
+
+### Upgrading from v0.5.0
+
+- **No values changes.** The CRDs and the controller's permissions are the same as v0.5.0's
+- **A `WorkerScript` that binds a token Secret stops being updated**, with reason `BindingSecretNotAllowed`, and its
+  Worker keeps the token until you move the binding to a Secret of its own. "Security", below, has the commands that
+  find one. No other manifest needs a change
+- **The Argo CD and Flux health checks know the new reason `BindingSecretNotAllowed`**, which needs a person: update
+  your copies of them from the deploy guide's
+  [Health checks in Argo CD and Flux](docs/deploy.md#health-checks-in-argo-cd-and-flux)
+
+### Security
+
+- **The controller is built with `golang.org/x/net` v0.64.0**, which fixes
+  [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052),
+  excessive CPU use in IDNA and HTTP/2 trailer handling. `govulncheck` finds both reachable from the controller's
+  client for the Cloudflare API.
+- **kflare no longer deletes another resource's object for a resource that names it only by its claim label**
+  ([#189](https://github.com/JonathanGraniero/kflare/issues/189)). A resource whose status recorded no object was
+  deleted with the object its claim label (`kflare.dev/<kind>-id`) named, and anyone who may create a resource can
+  write that label: someone allowed one namespace could have kflare delete a KV namespace, an R2 bucket or a tunnel
+  that a resource in another namespace manages, through the same Cloudflare account. kflare now leaves such an object,
+  with a Warning Event, when another resource claims it.
+- **kflare no longer deletes an object that a resource names only by its claim label unless the spec describes it**
+  ([#232](https://github.com/JonathanGraniero/kflare/issues/232)). A resource whose status recorded no object, such as
+  one whose spec Cloudflare refused, or one deleted before its first reconcile, was deleted with the object its claim
+  label named whenever no other resource claimed it. Whoever may edit a resource can write that label, so they could
+  have kflare delete any object of the zone or account that the installation does not manage, such as another
+  cluster's record or KV namespace, or a zone. kflare now finds the object by the spec's key first (a record's name,
+  type and content, a KV namespace's title, a route's pattern), and leaves one that is not the label's, or that an
+  `IPList` may not take (a list of another kind), with a Warning Event of the kind's conflict reason, as it does for an
+  object another resource claims. A `DNSRecord` also no longer takes the member of its record set that its label
+  names, whatever that member's content: it went on to overwrite it, and then delete it with the resource. It finds
+  its record by its content, as without a label.
+- **A `WorkerScript` can no longer bind a `CloudflareAccount`'s token Secret.** A secret binding (`secretKeyRef`)
+  could name the Secret that holds an account's API token, when both were in one namespace, and a Worker's code can
+  return what it binds: whoever might apply a WorkerScript there could read the token without permission to read the
+  Secret. kflare now refuses the binding with reason `BindingSecretNotAllowed`, without reading the Secret for it, and
+  uploads nothing: for a Secret that any account's `spec.tokenSecretRef` names, and for one that still carries
+  `kflare.dev/token-protection`. A WorkerScript that binds one reports the reason after the upgrade, and its Worker
+  stays as last uploaded, the token still bound: move the binding's value to a Secret of its own, and give a Worker
+  that calls Cloudflare's API a token of its own. A Secret that both commands list is one to change, and if you did
+  not mean a Worker to hold its token, roll the token:
+
+  ```sh
+  kubectl get workerscripts.kflare.dev -A -o json | jq -r '.items[] | .metadata.namespace as $ns
+    | .spec.bindings[]?.secretKeyRef.name // empty | "\($ns)/\(.)"' | sort -u
+  kubectl get cloudflareaccounts.kflare.dev -o json \
+    | jq -r '.items[].spec.tokenSecretRef | "\(.namespace)/\(.name)"' | sort -u
+  ```
+
+### Known limitations
+
+v0.4.3's, unchanged. [ARCHITECTURE.md](ARCHITECTURE.md#known-limitations) explains each.
+
 ## v0.5.0 (alpha)
 
 The ninth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. A `Zone` can now

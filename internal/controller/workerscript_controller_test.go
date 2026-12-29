@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cloudflarev1alpha1 "github.com/JonathanGraniero/kflare/api/v1alpha1"
@@ -411,6 +412,11 @@ var _ = Describe("WorkerScript Controller", func() {
 				createSecret(bindingSecret, map[string][]byte{"api-key": {}})
 				return baseSpec()
 			}, "BindingSecretKeyMissing"),
+			Entry("binding Secret is the account's token Secret", func() cloudflarev1alpha1.WorkerScriptSpec {
+				spec := baseSpec()
+				spec.Bindings[1].SecretKeyRef = &cloudflarev1alpha1.WorkerKeyReference{Name: apiSecretName, Key: "CF_API_TOKEN"}
+				return spec
+			}, "BindingSecretNotAllowed"),
 		)
 
 		It("does not upload again when Cloudflare still has the last upload", func() {
@@ -698,6 +704,42 @@ var _ = Describe("WorkerScript Controller", func() {
 			Expect(fake.deletes).To(Equal([]string{scriptName}))
 			Expect(fake.accountIDs).To(HaveEach(fakeAcctID))
 			expectWorkerGone()
+		})
+
+		// Whoever may edit a WorkerScript may write its claim label (#232).
+		setClaim := func(name string) {
+			ws := getWorker()
+			ws.Labels = map[string]string{cloudflarev1alpha1.WorkerScriptIDLabel: name}
+			Expect(k8sClient.Update(ctx, ws)).To(Succeed())
+		}
+
+		It("deletes the Worker its claim names when no status recorded it", func() {
+			readyEnv(nil)
+			setClaim(scriptName)
+			startDeletion()
+
+			fake := &fakeWorkerScriptAPI{workers: []cf.WorkerMetaData{{ID: scriptName}}}
+			_, err := reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fake.deletes).To(Equal([]string{scriptName}))
+			expectWorkerGone()
+		})
+
+		It("leaves a Worker of another name that only its claim label names, with a Warning Event", func() {
+			recorder := events.NewFakeRecorder(10)
+			SetEventRecorder(recorder)
+			DeferCleanup(func() { SetEventRecorder(nil) })
+			readyEnv(nil)
+			setClaim("another-worker")
+			startDeletion()
+
+			fake := &fakeWorkerScriptAPI{workers: []cf.WorkerMetaData{{ID: scriptName}, {ID: "another-worker"}}}
+			_, err := reconcileWorker(reconcilerWithFakeWorkerScriptAPI(fake))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fake.deletes).To(BeEmpty())
+			expectWorkerGone()
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning "+reasonNameConflict),
+				ContainSubstring("Worker another-worker"), ContainSubstring("stays in Cloudflare"))))
 		})
 
 		DescribeTable("skips Cloudflare and removes the finalizer",
